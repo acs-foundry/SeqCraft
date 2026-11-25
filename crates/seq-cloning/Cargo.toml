@@ -1,0 +1,16 @@
+[package]
+name = "seq-cloning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "L2: Codon Optimization (E. coli/HEK293/CHO/Pichia/Yeast), SantaLucia Nearest-Neighbor Primer Tm, Gibson/Golden Gate/SDM Cloning & Circular Plasmid Map SVG"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftbio-report.workspace = true
+seq-core.workspace = true
+serde.workspace = true

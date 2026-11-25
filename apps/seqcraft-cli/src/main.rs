@@ -1,0 +1,364 @@
+#![forbid(unsafe_code)]
+
+//! `seqcraft-cli` — Headless Sequence, Evolution (MSA/ConSurf/ASR), Comparative Homology Modeling,
+//! Molecular Cloning/Codon Optimization, Craft Link v1 Handoff & MCP Server CLI.
+
+mod mcp;
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use craftbio_sandbox::{DEFAULT_MAX_FILE_BYTES, PathSandbox};
+use craftbio_struct::{parse_structure_auto, write_pdb};
+use seq_align::{
+    build_msa_and_evolution, paint_consurf_onto_pdb, render_consurf_svg, render_evolution_markdown,
+};
+use seq_cloning::{
+    ExpressionHost, design_cloning_construct, optimize_codons, render_cloning_markdown,
+    render_plasmid_map_svg, santa_lucia_tm_c,
+};
+use seq_core::{analyze_protein_biophysics, parse_fasta_records, render_biophysics_markdown};
+use seq_homology::{build_homology_model, render_homology_markdown};
+
+#[derive(Parser)]
+#[command(
+    name = "seqcraft-cli",
+    version,
+    about = "SeqCraft: Pure-Rust Sequence Biophysics, MSA/ConSurf/ASR, Comparative Homology Modeling & Molecular Cloning (CraftBio Suite)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Analyze protein biophysics (MW, pI, ε280, GRAVY, soluble expression probability & PTM liabilities).
+    Analyze {
+        #[arg(long, help = "Raw amino-acid sequence or path to FASTA file")]
+        seq: String,
+        #[arg(long, default_value = "query")]
+        id: String,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run BLOSUM62 MSA, ConSurf 1-9 evolutionary conservation, PSSM consensus mutations & Ancestral Sequence Reconstruction (ASR).
+    Msa {
+        #[arg(long, help = "Multi-FASTA input file of homologs")]
+        fasta: PathBuf,
+        #[arg(long, help = "Optional template PDB/mmCIF to paint ConSurf 1-9 onto B-factors")]
+        map_pdb: Option<PathBuf>,
+        #[arg(long, default_value_t = 'A')]
+        chain: char,
+        #[arg(long, help = "Output PDB with ConSurf conservation painted onto B-factors")]
+        out_pdb: Option<PathBuf>,
+        #[arg(long)]
+        out_svg: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build a 3D comparative homology model from target sequence + template PDB/mmCIF with QMEAN QC.
+    Homology {
+        #[arg(long, help = "Target amino-acid sequence or path to FASTA file")]
+        target: String,
+        #[arg(long, default_value = "target_model")]
+        id: String,
+        #[arg(long, help = "Template PDB or mmCIF structure")]
+        template: PathBuf,
+        #[arg(long, default_value_t = 'A')]
+        chain: char,
+        #[arg(long)]
+        out_pdb: PathBuf,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Codon-optimize a protein sequence for E. coli / HEK293 / CHO / Pichia / Yeast.
+    Optimize {
+        #[arg(long, help = "Protein amino-acid sequence or path to FASTA file")]
+        seq: String,
+        #[arg(long, default_value = "cds")]
+        id: String,
+        #[arg(long, default_value = "ecoli", help = "ecoli | hek293 | cho | pichia | yeast")]
+        host: String,
+        #[arg(long)]
+        out_fasta: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Design complete cloning construct (codon opt + vector + Gibson/Golden Gate/SDM primers + plasmid SVG).
+    Clone {
+        #[arg(long, help = "Protein amino-acid sequence or path to FASTA file")]
+        seq: String,
+        #[arg(long, default_value = "Construct")]
+        name: String,
+        #[arg(long, default_value = "pet28a", help = "pet28a | pet28_sumo | pcdna34 | ppicza")]
+        vector: String,
+        #[arg(long, help = "Omit the vector default N-terminal tag")]
+        no_tag: bool,
+        #[arg(long, help = "Comma-separated SDM mutations (e.g. I16E,F4A)")]
+        sdm: Option<String>,
+        #[arg(long)]
+        out_svg: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compute exact SantaLucia 1998 nearest-neighbor melting temperature (Tm) for a DNA oligo.
+    Tm {
+        #[arg(long)]
+        oligo: String,
+    },
+    /// Start the hardened SeqCraft MCP server over stdio (`storytold/craft-mcp-server`).
+    Mcp {
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+    },
+}
+
+fn load_seq_or_fasta(input: &str) -> Result<(String, String), String> {
+    let p = PathBuf::from(input);
+    if p.is_file() {
+        let raw = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        let recs = parse_fasta_records(&raw, false).map_err(|e| e.to_string())?;
+        Ok((recs[0].id.clone(), recs[0].sequence.clone()))
+    } else {
+        Ok(("query".to_string(), input.to_string()))
+    }
+}
+
+fn run() -> Result<(), String> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Analyze {
+            seq,
+            id,
+            out_md,
+            json,
+        } => {
+            let (fid, raw_seq) = load_seq_or_fasta(&seq)?;
+            let use_id = if id == "query" { fid } else { id };
+            let rep = analyze_protein_biophysics(&use_id, &raw_seq).map_err(|e| e.to_string())?;
+            let md = render_biophysics_markdown(&rep);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::Msa {
+            fasta,
+            map_pdb,
+            chain,
+            out_pdb,
+            out_svg,
+            out_md,
+            out_json,
+            json,
+        } => {
+            let raw = std::fs::read_to_string(&fasta).map_err(|e| e.to_string())?;
+            let recs = parse_fasta_records(&raw, false).map_err(|e| e.to_string())?;
+            let evo = build_msa_and_evolution(&recs).map_err(|e| e.to_string())?;
+            if let (Some(pdb_in), Some(pdb_out)) = (map_pdb, out_pdb) {
+                let raw_pdb = std::fs::read_to_string(&pdb_in).map_err(|e| e.to_string())?;
+                let pid = pdb_in
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("template");
+                let mut mol = parse_structure_auto(pid, &raw_pdb).map_err(|e| e.to_string())?;
+                let mapped = paint_consurf_onto_pdb(&mut mol, chain, &evo)
+                    .map_err(|e| e.to_string())?;
+                std::fs::write(&pdb_out, write_pdb(&mol)).map_err(|e| e.to_string())?;
+                if !json {
+                    eprintln!(
+                        "Painted ConSurf 1-9 onto {mapped} residues of chain {chain} -> {}",
+                        pdb_out.display()
+                    );
+                }
+            }
+            if let Some(sp) = out_svg {
+                std::fs::write(&sp, render_consurf_svg(&evo)).map_err(|e| e.to_string())?;
+            }
+            let md = render_evolution_markdown(&evo);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&evo).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&evo).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::Homology {
+            target,
+            id,
+            template,
+            chain,
+            out_pdb,
+            out_md,
+            out_json,
+            json,
+        } => {
+            let (fid, tgt_seq) = load_seq_or_fasta(&target)?;
+            let use_id = if id == "target_model" && fid != "query" {
+                fid
+            } else {
+                id
+            };
+            let tpl_raw = std::fs::read_to_string(&template).map_err(|e| e.to_string())?;
+            let tpl_id = template
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("template");
+            let tpl_mol = parse_structure_auto(tpl_id, &tpl_raw).map_err(|e| e.to_string())?;
+            let rep = build_homology_model(&use_id, &tgt_seq, &tpl_mol, chain)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(&out_pdb, &rep.model_pdb).map_err(|e| e.to_string())?;
+            let md = render_homology_markdown(&rep);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}\nSaved 3D homology model PDB -> {}", out_pdb.display());
+            }
+        }
+        Commands::Optimize {
+            seq,
+            id,
+            host,
+            out_fasta,
+            json,
+        } => {
+            let (fid, raw_seq) = load_seq_or_fasta(&seq)?;
+            let use_id = if id == "cds" && fid != "query" {
+                fid
+            } else {
+                id
+            };
+            let h = ExpressionHost::parse_loose(&host);
+            let rep = optimize_codons(&use_id, &raw_seq, h, true).map_err(|e| e.to_string())?;
+            if let Some(fp) = out_fasta {
+                let txt = format!(
+                    ">{use_id} host={} cai={:.3} gc={:.1}%\n{}\n",
+                    rep.host, rep.cai_0_1, rep.gc_content_pct, rep.dna_sequence
+                );
+                std::fs::write(&fp, txt).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Optimized '{use_id}' for {}: {} bp | CAI={:.3} | GC={:.1}% | Homopolymer={} | Translation OK={}\n{}",
+                    rep.host,
+                    rep.dna_length_bp,
+                    rep.cai_0_1,
+                    rep.gc_content_pct,
+                    rep.max_homopolymer_run,
+                    rep.translation_verified,
+                    rep.dna_sequence
+                );
+            }
+        }
+        Commands::Clone {
+            seq,
+            name,
+            vector,
+            no_tag,
+            sdm,
+            out_svg,
+            out_md,
+            out_json,
+            json,
+        } => {
+            let (_, raw_seq) = load_seq_or_fasta(&seq)?;
+            let sdm_list: Vec<String> = sdm.map_or_else(Vec::new, |s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(String::from)
+                    .collect()
+            });
+            let rep = design_cloning_construct(&name, &raw_seq, &vector, !no_tag, &sdm_list)
+                .map_err(|e| e.to_string())?;
+            if let Some(sp) = out_svg {
+                std::fs::write(&sp, render_plasmid_map_svg(&rep)).map_err(|e| e.to_string())?;
+            }
+            let md = render_cloning_markdown(&rep);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::Tm { oligo } => {
+            println!("SantaLucia 1998 Tm (250 nM, 50 mM Na+): {:.1} °C", santa_lucia_tm_c(&oligo));
+        }
+        Commands::Mcp { workspace } => {
+            let sb = PathSandbox::new(
+                Some(workspace.clone()),
+                Some(workspace),
+                DEFAULT_MAX_FILE_BYTES,
+            )
+            .map_err(|e| e.to_string())?;
+            mcp::run_mcp_stdio(sb)?;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("seqcraft-cli error: {msg}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

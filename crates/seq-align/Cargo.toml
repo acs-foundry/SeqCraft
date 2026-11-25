@@ -1,0 +1,17 @@
+[package]
+name = "seq-align"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "L1: BLOSUM62 Affine-Gap Alignment, Progressive MSA, ConSurf 1-9 Evolutionary Conservation, PSSM Consensus Engineering & UPGMA Ancestral Sequence Reconstruction (ASR)"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftbio-report.workspace = true
+craftbio-struct.workspace = true
+seq-core.workspace = true
+serde.workspace = true

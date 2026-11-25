@@ -1,0 +1,17 @@
+[package]
+name = "seq-homology"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "L2: Pure-Rust Comparative Homology Modeling (Template Threading, NeRF Loop/Sidechain Reconstruction & Statistical QMEAN/Clash QC)"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftbio-struct.workspace = true
+seq-align.workspace = true
+seq-core.workspace = true
+serde.workspace = true

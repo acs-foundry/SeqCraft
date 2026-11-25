@@ -1,0 +1,15 @@
+[package]
+name = "seq-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "L0: Universal Protein/DNA/RNA Sequence IR, FASTA/A3M/Clustal Parsers, Biophysics (MW, pI, ε280, Solubility/Expression) & PTM Liability Scanner"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

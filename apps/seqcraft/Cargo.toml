@@ -1,0 +1,22 @@
+[package]
+name = "seqcraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "SeqCraft: Pure-Rust Sequence Engineering, MSA/ConSurf/ASR, Comparative Homology Modeling & Molecular Cloning Studio (CraftBio Suite)"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftbio-report.workspace = true
+craftbio-scene.workspace = true
+craftbio-struct.workspace = true
+eframe.workspace = true
+egui.workspace = true
+seq-align.workspace = true
+seq-cloning.workspace = true
+seq-core.workspace = true
+seq-homology.workspace = true
