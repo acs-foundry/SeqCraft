@@ -1,14 +1,18 @@
 #![forbid(unsafe_code)]
 
 //! `seqcraft` — Pure-Rust `egui` Studio for Sequence Biophysics, MSA / ConSurf 1–9 / ASR,
-//! Comparative Homology Modeling, Molecular Cloning & Codon Optimization, with Craft Link v1
-//! handoff straight into `BiomolCraft`.
+//! Comparative Homology Modeling, Molecular Cloning & Codon Optimization, with Interactive
+//! Tutorials, Movable/Expandable Floating Mini-Apps, and Craft Link v1 handoff into `BiomolCraft`.
+
+mod miniapps;
+mod tutorials;
 
 use std::path::PathBuf;
 
 use craftbio_scene::{CraftBioLinkServer, discover_craft_instances, send_dsl_via_craft_link};
 use craftbio_struct::parse_structure_auto;
 use eframe::egui;
+use miniapps::{ALL_MINI_APPS, MiniAppId, WorkspaceWindows, mini_app_meta, render_mini_app_header};
 use seq_align::{MsaEvolutionReport, build_msa_and_evolution, render_evolution_markdown};
 use seq_cloning::{
     CloningConstructReport, builtin_vectors, design_cloning_construct, render_cloning_markdown,
@@ -19,6 +23,7 @@ use seq_core::{
     render_biophysics_markdown,
 };
 use seq_homology::{HomologyModelReport, build_homology_model, render_homology_markdown};
+use tutorials::{TutorialAction, TutorialState, built_in_tutorials};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeqTab {
@@ -30,6 +35,8 @@ enum SeqTab {
 
 struct SeqCraftApp {
     tab: SeqTab,
+    workspace: WorkspaceWindows,
+    tutorial_state: TutorialState,
     _link_server: Option<CraftBioLinkServer>,
     status_line: String,
 
@@ -75,8 +82,10 @@ ETHFRTFRSHADYRRV"
 
         Self {
             tab: SeqTab::Biophysics,
+            workspace: WorkspaceWindows::default(),
+            tutorial_state: TutorialState::default(),
             _link_server: link,
-            status_line: "SeqCraft v1.0.0 ready (PathCraft → SeqCraft → BiomolCraft DBTL bridge)."
+            status_line: "SeqCraft v1.0.0 listo (PathCraft → SeqCraft → BiomolCraft / GeneCraft)."
                 .to_string(),
             seq_id: "MiS1_SOCS1_KIR".to_string(),
             seq_input: default_seq,
@@ -96,259 +105,585 @@ ETHFRTFRSHADYRRV"
     }
 }
 
+impl SeqCraftApp {
+    fn run_biophysics_now(&mut self) {
+        match analyze_protein_biophysics(&self.seq_id, &self.seq_input) {
+            Ok(r) => {
+                self.status_line = format!(
+                    "{}: {} aa, MW {:.1} Da, pI {:.2}, Solubilidad {:.0}%",
+                    r.id,
+                    r.length,
+                    r.molecular_weight_da,
+                    r.isoelectric_point_pi,
+                    r.solubility_score_0_1 * 100.0
+                );
+                self.biophys_report = Some(r);
+            }
+            Err(e) => self.status_line = e.to_string(),
+        }
+    }
+
+    fn run_msa_evolution_now(&mut self) {
+        match parse_fasta_records(&self.msa_fasta, false)
+            .and_then(|recs| build_msa_and_evolution(&recs))
+        {
+            Ok(evo) => {
+                self.status_line = format!(
+                    "MSA alineó {} homólogos ({} cols, ID medio {:.1}%, {} propuestas consenso).",
+                    evo.num_sequences,
+                    evo.alignment_columns,
+                    evo.mean_identity_to_query_pct,
+                    evo.consensus_proposals.len()
+                );
+                self.evo_report = Some(evo);
+            }
+            Err(e) => self.status_line = e.to_string(),
+        }
+    }
+
+    fn run_cloning_now(&mut self) {
+        let sdm: Vec<String> = self
+            .sdm_input
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        match design_cloning_construct(
+            &self.construct_name,
+            &self.seq_input,
+            &self.vector_id,
+            self.include_tag,
+            &sdm,
+        ) {
+            Ok(rep) => {
+                let svg_path = format!("/tmp/{}_plasmid.svg", self.construct_name);
+                let _ = std::fs::write(&svg_path, render_plasmid_map_svg(&rep));
+                self.status_line = format!(
+                    "Constructo {} ({} bp, CAI {:.3}, GC {:.1}%) — mapa plásmido -> {svg_path}",
+                    rep.construct_name,
+                    rep.total_plasmid_bp,
+                    rep.codon_opt.cai_0_1,
+                    rep.codon_opt.gc_content_pct
+                );
+                self.cloning_report = Some(rep);
+            }
+            Err(e) => self.status_line = e.to_string(),
+        }
+    }
+
+    fn run_tutorial_action(&mut self, track_idx: usize, step_idx: usize, action: TutorialAction) {
+        match action {
+            TutorialAction::RunBiophysicsAnalysis => {
+                self.workspace.open(MiniAppId::Biophysics);
+                self.tab = SeqTab::Biophysics;
+                self.run_biophysics_now();
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Biofísica calculada: inspecciona MW, pI, solubilidad y alertas PTM en la mini-app flotante.".to_string(),
+                );
+            }
+            TutorialAction::RunMsaConSurfAsr => {
+                self.workspace.open(MiniAppId::MsaEvolution);
+                self.tab = SeqTab::MsaEvolution;
+                self.run_msa_evolution_now();
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "MSA progresivo, conservación ConSurf 1–9 y propuestas consenso/ASR calculados.".to_string(),
+                );
+            }
+            TutorialAction::OpenHomologyStudio => {
+                self.workspace.open(MiniAppId::Homology3D);
+                self.tab = SeqTab::Homology;
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Abierta la mini-app 'Homología 3D'. Carga una plantilla PDB/mmCIF para construir el modelo y enviarlo a BiomolCraft.".to_string(),
+                );
+            }
+            TutorialAction::RunCodonCloningDemo => {
+                self.workspace.open(MiniAppId::CloningBuild);
+                self.tab = SeqTab::Cloning;
+                self.run_cloning_now();
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Constructo optimizado, primers SDM diseñados y mapa de plásmido SVG generado en /tmp.".to_string(),
+                );
+            }
+        }
+    }
+
+    fn ui_tutorials_miniapp(&mut self, ui: &mut egui::Ui) {
+        let tracks = built_in_tutorials();
+        if tracks.is_empty() {
+            return;
+        }
+        if self.tutorial_state.active_track_idx >= tracks.len() {
+            self.tutorial_state.active_track_idx = 0;
+        }
+        let t_idx = self.tutorial_state.active_track_idx;
+
+        ui.strong("Elige un tutorial interactivo de SeqCraft:");
+        ui.horizontal_wrapped(|ui| {
+            for (idx, tr) in tracks.iter().enumerate() {
+                let done = self.tutorial_state.completed_in_track(idx, tr.steps.len());
+                let lbl = format!("{} ({}/{})", tr.title, done, tr.steps.len());
+                if ui
+                    .selectable_label(idx == t_idx, lbl)
+                    .on_hover_text(format!("Tutorial [{}]: {}", tr.id, tr.summary))
+                    .clicked()
+                {
+                    self.tutorial_state.active_track_idx = idx;
+                    self.tutorial_state.active_step_idx = 0;
+                }
+            }
+        });
+
+        let track = &tracks[self.tutorial_state.active_track_idx];
+        let total_steps = track.steps.len();
+        if self.tutorial_state.active_step_idx >= total_steps {
+            self.tutorial_state.active_step_idx = 0;
+        }
+        let s_idx = self.tutorial_state.active_step_idx;
+        let done_count = self
+            .tutorial_state
+            .completed_in_track(self.tutorial_state.active_track_idx, total_steps);
+        let progress = (done_count as f32) / (total_steps.max(1) as f32);
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong(track.title);
+            ui.small(format!("(~{} min)", track.duration_min));
+        });
+        ui.small(track.summary);
+        ui.add(
+            egui::ProgressBar::new(progress)
+                .text(format!("Progreso: {done_count} / {total_steps} pasos")),
+        );
+
+        let step = track.steps[s_idx].clone();
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style())
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.heading(format!(
+                    "Paso {} de {}: {}",
+                    s_idx + 1,
+                    total_steps,
+                    step.title
+                ));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Objetivo:").strong());
+                ui.label(step.objective);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Qué observar en pantalla:").strong());
+                ui.label(step.what_to_look_at);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let run_btn = egui::Button::new(
+                        egui::RichText::new(step.action_label)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(4, 120, 87));
+                    if ui.add(run_btn).clicked() {
+                        self.run_tutorial_action(
+                            self.tutorial_state.active_track_idx,
+                            s_idx,
+                            step.action,
+                        );
+                    }
+                    if let Some(app_id) = step.related_app
+                        && ui
+                            .button(format!("Abrir {}", mini_app_meta(app_id).short_label))
+                            .clicked()
+                    {
+                        self.workspace.open(app_id);
+                    }
+                });
+            });
+
+        ui.add_space(6.0);
+        ui.colored_label(
+            egui::Color32::from_rgb(52, 211, 153),
+            &self.tutorial_state.last_feedback,
+        );
+    }
+
+    fn ui_biophysics_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Biofísica Proteica, Solubilidad y Riesgos PTM");
+        ui.horizontal(|ui| {
+            ui.label("ID:");
+            ui.add(egui::TextEdit::singleline(&mut self.seq_id).desired_width(180.0));
+            if ui.button("▶ Analizar Secuencia").clicked() {
+                self.run_biophysics_now();
+            }
+        });
+        ui.add(
+            egui::TextEdit::multiline(&mut self.seq_input)
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .code_editor(),
+        );
+        if let Some(ref r) = self.biophys_report {
+            ui.separator();
+            ui.monospace(render_biophysics_markdown(r));
+        }
+    }
+
+    fn ui_msa_evolution_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("MSA Progresivo BLOSUM62 · ConSurf 1–9 · Consenso · ASR");
+        if ui.button("▶ Ejecutar MSA + ConSurf + ASR").clicked() {
+            self.run_msa_evolution_now();
+        }
+        ui.add(
+            egui::TextEdit::multiline(&mut self.msa_fasta)
+                .desired_rows(7)
+                .desired_width(f32::INFINITY)
+                .code_editor(),
+        );
+        if let Some(ref evo) = self.evo_report {
+            ui.separator();
+            ui.small("Conservación ConSurf (cian = variable 1–2 → magenta oscuro = ultraconservado 8–9):");
+            ui.horizontal_wrapped(|ui| {
+                for c in evo.columns.iter().take(120) {
+                    let col = match c.consurf_grade_1_9 {
+                        1..=2 => egui::Color32::from_rgb(14, 165, 233),
+                        3..=4 => egui::Color32::from_rgb(125, 211, 252),
+                        5 => egui::Color32::LIGHT_GRAY,
+                        6..=7 => egui::Color32::from_rgb(244, 114, 182),
+                        _ => egui::Color32::from_rgb(190, 24, 93),
+                    };
+                    ui.colored_label(col, format!("{}", c.query_aa));
+                }
+            });
+            ui.separator();
+            ui.monospace(render_evolution_markdown(evo));
+        }
+    }
+
+    fn ui_homology_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Modelado Comparativo 3D (Plantilla → Alineamiento → PDB 3D → QMEAN)");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Plantilla PDB/mmCIF:");
+            ui.add(egui::TextEdit::singleline(&mut self.template_pdb_path).desired_width(260.0));
+            ui.label("Cadena:");
+            ui.add(egui::TextEdit::singleline(&mut self.template_chain).desired_width(36.0));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("PDB de salida:");
+            ui.add(egui::TextEdit::singleline(&mut self.out_model_pdb).desired_width(260.0));
+            if ui.button("▶ Construir Modelo 3D").clicked() {
+                let ch = self.template_chain.trim().chars().next().unwrap_or('A');
+                match std::fs::read_to_string(self.template_pdb_path.trim())
+                    .map_err(|e| e.to_string())
+                    .and_then(|raw| {
+                        parse_structure_auto("template", &raw).map_err(|e| e.to_string())
+                    })
+                    .and_then(|tpl| {
+                        build_homology_model(&self.seq_id, &self.seq_input, &tpl, ch)
+                            .map_err(|e| e.to_string())
+                    }) {
+                    Ok(rep) => {
+                        let _ = std::fs::write(&self.out_model_pdb, &rep.model_pdb);
+                        self.status_line = format!(
+                            "Modelo guardado -> {} (ID {:.1}%, QMEAN {:.3})",
+                            self.out_model_pdb, rep.sequence_identity_pct, rep.qmean_score_0_1
+                        );
+                        self.homology_report = Some(rep);
+                    }
+                    Err(e) => self.status_line = e,
+                }
+            }
+            if self.homology_report.is_some()
+                && ui.button("Enviar Modelo → BiomolCraft 3D").clicked()
+            {
+                let p = PathBuf::from(&self.out_model_pdb);
+                match discover_craft_instances(None, Some("biomolcraft")) {
+                    Ok(peers) if !peers.is_empty() => {
+                        match send_dsl_via_craft_link(
+                            &peers[0],
+                            &format!("open {}", p.display()),
+                            "seqcraft",
+                        ) {
+                            Ok(_) => {
+                                self.status_line =
+                                    "Modelo enviado a BiomolCraft en vivo vía Craft Link v1."
+                                        .to_string();
+                            }
+                            Err(e) => {
+                                self.status_line = format!("Nota Craft Link: {e}");
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        self.status_line =
+                            "No se detectó BiomolCraft abierto (ábrelo primero para Craft Link)."
+                                .to_string();
+                    }
+                    Err(e) => {
+                        self.status_line = format!("Error buscando Craft Link: {e}");
+                    }
+                }
+            }
+        });
+        if let Some(ref rep) = self.homology_report {
+            ui.separator();
+            ui.monospace(render_homology_markdown(rep));
+        }
+    }
+
+    fn ui_cloning_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Optimización de Codones, Clonación en Vector y Primers SDM (DBTL Build)");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Constructo:");
+            ui.add(egui::TextEdit::singleline(&mut self.construct_name).desired_width(140.0));
+            ui.label("Vector:");
+            egui::ComboBox::from_id_salt("vec_combo_seq")
+                .selected_text(&self.vector_id)
+                .show_ui(ui, |ui| {
+                    for v in builtin_vectors() {
+                        ui.selectable_value(
+                            &mut self.vector_id,
+                            v.id.clone(),
+                            format!("{} ({})", v.name, v.host.as_str()),
+                        );
+                    }
+                });
+            ui.checkbox(&mut self.include_tag, "Incluir Tag por defecto");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Mutaciones SDM:");
+            ui.add(egui::TextEdit::singleline(&mut self.sdm_input).desired_width(140.0));
+            if ui.button("▶ Optimizar Codones y Diseñar Primers").clicked() {
+                self.run_cloning_now();
+            }
+        });
+        if let Some(ref rep) = self.cloning_report {
+            ui.separator();
+            ui.monospace(render_cloning_markdown(rep));
+        }
+    }
+
+    fn ui_overview_dashboard(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Mesa de Trabajo SeqCraft — Secuencia → Evolución → 3D → Clonación DBTL");
+        ui.label("Abre cualquiera de las mini-aplicaciones flotantes desde la barra superior o desde las tarjetas inferiores. Todas se pueden mover, estirar y ampliar a pantalla casi completa.");
+        ui.add_space(6.0);
+
+        egui::Frame::group(ui.style())
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Secuencia activa: {}", self.seq_id));
+                    ui.separator();
+                    ui.label(format!("{} aa", self.seq_input.trim().len()));
+                    if let Some(ref b) = self.biophys_report {
+                        ui.separator();
+                        ui.colored_label(
+                            egui::Color32::from_rgb(56, 189, 248),
+                            format!(
+                                "MW {:.1} Da | pI {:.2} | Solubilidad {:.0}%",
+                                b.molecular_weight_da,
+                                b.isoelectric_point_pi,
+                                b.solubility_score_0_1 * 100.0
+                            ),
+                        );
+                    }
+                    if let Some(ref c) = self.cloning_report {
+                        ui.separator();
+                        ui.colored_label(
+                            egui::Color32::from_rgb(251, 191, 36),
+                            format!(
+                                "Plásmido {} bp | CAI {:.3}",
+                                c.total_plasmid_bp, c.codon_opt.cai_0_1
+                            ),
+                        );
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            for meta in ALL_MINI_APPS {
+                let [r, g, b] = meta.accent_rgb;
+                let accent = egui::Color32::from_rgb(r, g, b);
+                egui::Frame::group(ui.style())
+                    .stroke(egui::Stroke::new(1.2_f32, accent))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.colored_label(accent, egui::RichText::new(meta.short_label).strong());
+                        ui.small(meta.what_it_does);
+                        ui.add_space(4.0);
+                        let is_open = self.workspace.open_apps.contains(&meta.id);
+                        let btn_lbl = if is_open {
+                            "Enfocar / Cerrar ventana"
+                        } else {
+                            "Abrir Mini-App flotante"
+                        };
+                        if ui.button(btn_lbl).clicked() {
+                            self.workspace.toggle(meta.id);
+                        }
+                    });
+            }
+        });
+    }
+
+    fn render_floating_mini_apps(&mut self, ctx: &egui::Context) {
+        let open_list: Vec<MiniAppId> = self.workspace.open_apps.iter().copied().collect();
+        let screen = ctx.screen_rect();
+
+        for id in open_list {
+            let meta = mini_app_meta(id);
+            let mut is_open = true;
+            let is_expanded = self.workspace.expanded_apps.contains(&id);
+            let mut toggle_expand = false;
+
+            let default_x = (screen.left() + meta.default_offset[0]).clamp(
+                screen.left() + 24.0,
+                (screen.right() - 420.0).max(screen.left() + 24.0),
+            );
+            let default_y = (screen.top() + meta.default_offset[1]).clamp(
+                screen.top() + 72.0,
+                (screen.bottom() - 320.0).max(screen.top() + 72.0),
+            );
+
+            let mut win = egui::Window::new(meta.window_title)
+                .id(egui::Id::new(("seqcraft_miniapp", id)))
+                .open(&mut is_open)
+                .movable(true)
+                .resizable(true)
+                .collapsible(true)
+                .min_size(egui::vec2(380.0, 280.0))
+                .default_pos(egui::pos2(default_x, default_y))
+                .default_size(egui::vec2(meta.default_size[0], meta.default_size[1]));
+
+            if is_expanded {
+                win = win.fixed_size(egui::vec2(
+                    (screen.width() * 0.86).max(640.0),
+                    (screen.height() * 0.80).max(480.0),
+                ));
+            }
+
+            win.show(ctx, |ui| {
+                if render_mini_app_header(ui, meta, is_expanded) {
+                    toggle_expand = true;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("seqcraft_miniapp_scroll", id))
+                    .show(ui, |ui| match id {
+                        MiniAppId::Tutorials => self.ui_tutorials_miniapp(ui),
+                        MiniAppId::Biophysics => self.ui_biophysics_section(ui),
+                        MiniAppId::MsaEvolution => self.ui_msa_evolution_section(ui),
+                        MiniAppId::Homology3D => self.ui_homology_section(ui),
+                        MiniAppId::CloningBuild => self.ui_cloning_section(ui),
+                    });
+            });
+
+            if toggle_expand {
+                self.workspace.toggle_expand(id);
+            }
+            if !is_open {
+                self.workspace.close(id);
+            }
+        }
+    }
+}
+
 impl eframe::App for SeqCraftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("seq_top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("SeqCraft v1.0.0");
                 ui.separator();
-                ui.selectable_value(&mut self.tab, SeqTab::Biophysics, "1. Biophysics & Solubility");
-                ui.selectable_value(&mut self.tab, SeqTab::MsaEvolution, "2. MSA · ConSurf · ASR");
-                ui.selectable_value(&mut self.tab, SeqTab::Homology, "3. Homology Modeling");
-                ui.selectable_value(&mut self.tab, SeqTab::Cloning, "4. Codon Opt & Cloning");
+                ui.strong("Mini-Apps:");
+                for meta in ALL_MINI_APPS {
+                    let is_open = self.workspace.open_apps.contains(&meta.id);
+                    if ui
+                        .selectable_label(is_open, meta.short_label)
+                        .on_hover_text(format!(
+                            "{}\n\nCuándo usarla: {}",
+                            meta.what_it_does, meta.when_to_use
+                        ))
+                        .clicked()
+                    {
+                        self.workspace.toggle(meta.id);
+                    }
+                }
+                ui.separator();
+                ui.checkbox(
+                    &mut self.workspace.classic_tab_mode,
+                    "Modo pestañas clásico",
+                );
+                if !self.workspace.open_apps.is_empty()
+                    && ui.small_button("Cerrar ventanas").clicked()
+                {
+                    self.workspace.open_apps.clear();
+                    self.workspace.expanded_apps.clear();
+                }
             });
+            if self.workspace.classic_tab_mode {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.tab,
+                        SeqTab::Biophysics,
+                        "1. Biophysics & Solubility",
+                    );
+                    ui.selectable_value(
+                        &mut self.tab,
+                        SeqTab::MsaEvolution,
+                        "2. MSA · ConSurf · ASR",
+                    );
+                    ui.selectable_value(&mut self.tab, SeqTab::Homology, "3. Homology Modeling");
+                    ui.selectable_value(&mut self.tab, SeqTab::Cloning, "4. Codon Opt & Cloning");
+                });
+            }
         });
 
         egui::TopBottomPanel::bottom("seq_bot").show(ctx, |ui| {
-            ui.small(&self.status_line);
+            ui.horizontal(|ui| {
+                ui.small(&self.status_line);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("📚 Tutoriales").clicked() {
+                        self.workspace.open(MiniAppId::Tutorials);
+                    }
+                });
+            });
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-                SeqTab::Biophysics => {
-                    ui.heading("Protein Biophysics, Soluble Expression & PTM Liabilities");
-                    ui.horizontal(|ui| {
-                        ui.label("ID:");
-                        ui.add(egui::TextEdit::singleline(&mut self.seq_id).desired_width(180.0));
-                        if ui.button("Analyze Sequence").clicked() {
-                            match analyze_protein_biophysics(&self.seq_id, &self.seq_input) {
-                                Ok(r) => {
-                                    self.status_line = format!(
-                                        "{}: {} aa, MW {:.1} Da, pI {:.2}, Solubility {:.0}%",
-                                        r.id,
-                                        r.length,
-                                        r.molecular_weight_da,
-                                        r.isoelectric_point_pi,
-                                        r.solubility_score_0_1 * 100.0
-                                    );
-                                    self.biophys_report = Some(r);
-                                }
-                                Err(e) => self.status_line = e.to_string(),
-                            }
-                        }
-                    });
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.seq_input)
-                            .desired_rows(4)
-                            .desired_width(f32::INFINITY)
-                            .code_editor(),
-                    );
-                    if let Some(ref r) = self.biophys_report {
-                        ui.separator();
-                        ui.monospace(render_biophysics_markdown(r));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.workspace.classic_tab_mode {
+                    match self.tab {
+                        SeqTab::Biophysics => self.ui_biophysics_section(ui),
+                        SeqTab::MsaEvolution => self.ui_msa_evolution_section(ui),
+                        SeqTab::Homology => self.ui_homology_section(ui),
+                        SeqTab::Cloning => self.ui_cloning_section(ui),
                     }
-                }
-                SeqTab::MsaEvolution => {
-                    ui.heading("Progressive BLOSUM62 MSA · ConSurf 1–9 · Consensus · ASR");
-                    if ui.button("Run MSA + ConSurf + ASR").clicked() {
-                        match parse_fasta_records(&self.msa_fasta, false)
-                            .and_then(|recs| build_msa_and_evolution(&recs))
-                        {
-                            Ok(evo) => {
-                                self.status_line = format!(
-                                    "MSA aligned {} homologs ({} cols, mean ID {:.1}%, {} consensus proposals).",
-                                    evo.num_sequences,
-                                    evo.alignment_columns,
-                                    evo.mean_identity_to_query_pct,
-                                    evo.consensus_proposals.len()
-                                );
-                                self.evo_report = Some(evo);
-                            }
-                            Err(e) => self.status_line = e.to_string(),
-                        }
-                    }
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.msa_fasta)
-                            .desired_rows(7)
-                            .desired_width(f32::INFINITY)
-                            .code_editor(),
-                    );
-                    if let Some(ref evo) = self.evo_report {
-                        ui.separator();
-                        // Interactive ConSurf 1-9 color strip
-                        ui.horizontal_wrapped(|ui| {
-                            for c in evo.columns.iter().take(120) {
-                                let col = match c.consurf_grade_1_9 {
-                                    1..=2 => egui::Color32::from_rgb(14, 165, 233),
-                                    3..=4 => egui::Color32::from_rgb(125, 211, 252),
-                                    5 => egui::Color32::LIGHT_GRAY,
-                                    6..=7 => egui::Color32::from_rgb(244, 114, 182),
-                                    _ => egui::Color32::from_rgb(190, 24, 93),
-                                };
-                                ui.colored_label(col, format!("{}", c.query_aa));
-                            }
-                        });
-                        ui.separator();
-                        ui.monospace(render_evolution_markdown(evo));
-                    }
-                }
-                SeqTab::Homology => {
-                    ui.heading("Comparative 3D Homology Modeling (Template → Alignment → 3D PDB → QMEAN)");
-                    ui.horizontal(|ui| {
-                        ui.label("Template PDB/mmCIF:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.template_pdb_path)
-                                .desired_width(280.0),
-                        );
-                        ui.label("Chain:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.template_chain)
-                                .desired_width(30.0),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Output PDB:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.out_model_pdb)
-                                .desired_width(280.0),
-                        );
-                        if ui.button("Build 3D Homology Model").clicked() {
-                            let ch = self.template_chain.trim().chars().next().unwrap_or('A');
-                            match std::fs::read_to_string(self.template_pdb_path.trim())
-                                .map_err(|e| e.to_string())
-                                .and_then(|raw| {
-                                    parse_structure_auto("template", &raw)
-                                        .map_err(|e| e.to_string())
-                                })
-                                .and_then(|tpl| {
-                                    build_homology_model(&self.seq_id, &self.seq_input, &tpl, ch)
-                                        .map_err(|e| e.to_string())
-                                }) {
-                                Ok(rep) => {
-                                    let _ = std::fs::write(&self.out_model_pdb, &rep.model_pdb);
-                                    self.status_line = format!(
-                                        "Homology model saved -> {} (ID {:.1}%, QMEAN {:.3})",
-                                        self.out_model_pdb,
-                                        rep.sequence_identity_pct,
-                                        rep.qmean_score_0_1
-                                    );
-                                    self.homology_report = Some(rep);
-                                }
-                                Err(e) => self.status_line = e,
-                            }
-                        }
-                        if self.homology_report.is_some()
-                            && ui.button("Send Model → BiomolCraft 3D").clicked()
-                        {
-                            let p = PathBuf::from(&self.out_model_pdb);
-                            match discover_craft_instances(None, Some("biomolcraft")) {
-                                Ok(peers) if !peers.is_empty() => {
-                                    match send_dsl_via_craft_link(
-                                        &peers[0],
-                                        &format!("open {}", p.display()),
-                                        "seqcraft",
-                                    ) {
-                                        Ok(_) => {
-                                            self.status_line =
-                                                "Sent homology model to live BiomolCraft via Craft Link v1."
-                                                    .to_string();
-                                        }
-                                        Err(e) => {
-                                            self.status_line =
-                                                format!("Craft Link handoff note: {e}");
-                                        }
-                                    }
-                                }
-                                Ok(_) => {
-                                    self.status_line =
-                                        "No running BiomolCraft peer detected (open BiomolCraft first)."
-                                            .to_string();
-                                }
-                                Err(e) => {
-                                    self.status_line = format!("Craft Link discovery error: {e}");
-                                }
-                            }
-                        }
-                    });
-                    if let Some(ref rep) = self.homology_report {
-                        ui.separator();
-                        ui.monospace(render_homology_markdown(rep));
-                    }
-                }
-                SeqTab::Cloning => {
-                    ui.heading("Codon Optimization, Vector Cloning & Primer Design (DBTL Build)");
-                    ui.horizontal(|ui| {
-                        ui.label("Construct:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.construct_name)
-                                .desired_width(140.0),
-                        );
-                        ui.label("Vector:");
-                        egui::ComboBox::from_id_salt("vec_combo")
-                            .selected_text(&self.vector_id)
-                            .show_ui(ui, |ui| {
-                                for v in builtin_vectors() {
-                                    ui.selectable_value(
-                                        &mut self.vector_id,
-                                        v.id.clone(),
-                                        format!("{} ({})", v.name, v.host.as_str()),
-                                    );
-                                }
-                            });
-                        ui.checkbox(&mut self.include_tag, "Include Default Tag");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("SDM Mutations:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.sdm_input).desired_width(140.0),
-                        );
-                        if ui.button("Optimize Codons & Design Cloning Primers").clicked() {
-                            let sdm: Vec<String> = self
-                                .sdm_input
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                                .collect();
-                            match design_cloning_construct(
-                                &self.construct_name,
-                                &self.seq_input,
-                                &self.vector_id,
-                                self.include_tag,
-                                &sdm,
-                            ) {
-                                Ok(rep) => {
-                                    let svg_path =
-                                        format!("/tmp/{}_plasmid.svg", self.construct_name);
-                                    let _ = std::fs::write(&svg_path, render_plasmid_map_svg(&rep));
-                                    self.status_line = format!(
-                                        "Construct {} ({} bp, CAI {:.3}, GC {:.1}%) — plasmid map -> {svg_path}",
-                                        rep.construct_name,
-                                        rep.total_plasmid_bp,
-                                        rep.codon_opt.cai_0_1,
-                                        rep.codon_opt.gc_content_pct
-                                    );
-                                    self.cloning_report = Some(rep);
-                                }
-                                Err(e) => self.status_line = e.to_string(),
-                            }
-                        }
-                    });
-                    if let Some(ref rep) = self.cloning_report {
-                        ui.separator();
-                        ui.monospace(render_cloning_markdown(rep));
-                    }
+                } else {
+                    self.ui_overview_dashboard(ui);
                 }
             });
         });
+
+        self.render_floating_mini_apps(ctx);
     }
 }
 
 fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1160.0, 780.0])
-            .with_title("SeqCraft v1.0.0 — CraftBio Sequence, Evolution, Homology & Cloning Studio"),
+            .with_inner_size([1240.0, 820.0])
+            .with_title(
+                "SeqCraft v1.0.0 — CraftBio Sequence, Evolution, Homology & Cloning Studio",
+            ),
         ..Default::default()
     };
     eframe::run_native(
@@ -363,9 +698,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seqcraft_gui_state_initializes_cleanly() {
-        let app = SeqCraftApp::default();
+    fn seqcraft_gui_state_initializes_and_runs_tutorial_actions() {
+        let mut app = SeqCraftApp::default();
         assert_eq!(app.seq_id, "MiS1_SOCS1_KIR");
         assert!(!app.msa_fasta.is_empty());
+        assert!(app.workspace.open_apps.contains(&MiniAppId::Tutorials));
+
+        app.run_tutorial_action(0, 0, TutorialAction::RunBiophysicsAnalysis);
+        assert!(app.biophys_report.is_some());
+        app.run_tutorial_action(1, 0, TutorialAction::RunMsaConSurfAsr);
+        assert!(app.evo_report.is_some());
+        app.run_tutorial_action(3, 0, TutorialAction::RunCodonCloningDemo);
+        assert!(app.cloning_report.is_some());
     }
 }
