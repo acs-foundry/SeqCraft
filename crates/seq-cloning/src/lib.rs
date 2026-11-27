@@ -13,9 +13,7 @@ use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
 use craftbio_report::escape_markup;
-use seq_core::{
-    SeqError, reverse_complement, sanitize_dna, sanitize_protein, translate_dna,
-};
+use seq_core::{SeqError, reverse_complement, sanitize_dna, sanitize_protein, translate_dna};
 use serde::{Deserialize, Serialize};
 
 /// Supported expression hosts with curated codon usage tables.
@@ -271,10 +269,7 @@ pub fn optimize_codons(
         // Current trailing GC fraction over last 36 nt for local GC smoothing (target 50-54%)
         let tail_start = dna.len().saturating_sub(36);
         let tail = &dna[tail_start..];
-        let tail_gc = tail
-            .bytes()
-            .filter(|&b| b == b'G' || b == b'C')
-            .count() as f64;
+        let tail_gc = tail.bytes().filter(|&b| b == b'G' || b == b'C').count() as f64;
         let tail_len = tail.len().max(1) as f64;
 
         for &(cod, w) in choices {
@@ -296,10 +291,7 @@ pub fn optimize_codons(
                 sc -= 30.0;
             }
             // Gently smooth 5' first 12 codons toward slightly lower GC (~45%) to prevent 5' hairpins
-            let cod_gc = cod
-                .bytes()
-                .filter(|&b| b == b'G' || b == b'C')
-                .count() as f64;
+            let cod_gc = cod.bytes().filter(|&b| b == b'G' || b == b'C').count() as f64;
             let new_gc = (tail_gc + cod_gc) / (tail_len + 3.0);
             let target_gc = if idx < 12 { 0.46 } else { 0.52 };
             sc -= (new_gc - target_gc).abs() * 1.4;
@@ -564,7 +556,11 @@ pub fn design_cloning_construct(
             let new_cod = preferred_codons(new_aa.to_ascii_uppercase(), vec_tpl.host)[0].0;
             let fl_start = nt_start.saturating_sub(15);
             let fl_end = (nt_start + 18).min(cds.len());
-            let mut_oligo = format!("{}{new_cod}{}", &cds[fl_start..nt_start], &cds[nt_start + 3..fl_end]);
+            let mut_oligo = format!(
+                "{}{new_cod}{}",
+                &cds[fl_start..nt_start],
+                &cds[nt_start + 3..fl_end]
+            );
             let rev_oligo = reverse_complement(&mut_oligo);
             sdm_primers.push((
                 s.to_string(),
@@ -724,6 +720,207 @@ pub fn render_cloning_markdown(rep: &CloningConstructReport) -> String {
     md
 }
 
+/// Schema for a computationally designed PCR primer pair (`seqcraft.pcr-primer.v1`).
+pub const PCR_PRIMER_SCHEMA: &str = "seqcraft.pcr-primer.v1";
+/// Schema for a vendor order descriptor. This is never a purchase order.
+pub const VENDOR_ORDER_SCHEMA: &str = "seqcraft.vendor-order.v1";
+/// Schema for the read-only handoff consumed by GeneCraft.
+pub const GENECRAFT_HANDOFF_SCHEMA: &str = "seqcraft.genecraft-handoff.v1";
+
+/// A PCR primer pair designed from a user-supplied template interval.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PcrPrimerPair {
+    pub schema: String,
+    pub name: String,
+    pub template_len_bp: usize,
+    /// 1-based inclusive amplicon start on the template.
+    pub amplicon_start: usize,
+    /// 1-based inclusive amplicon end on the template.
+    pub amplicon_end: usize,
+    pub amplicon_bp: usize,
+    pub forward: PrimerDesign,
+    pub reverse: PrimerDesign,
+    /// Local-only count; no genome database is queried automatically.
+    pub off_target_hits: usize,
+    pub release_check: String,
+}
+
+/// Design a forward/reverse PCR primer pair bracketing a 1-based template interval.
+///
+/// Tm uses the existing SantaLucia 1998 nearest-neighbor implementation. No BLAST,
+/// genome download or vendor request is performed here.
+pub fn design_pcr_primer_pair(
+    name: &str,
+    template_raw: &str,
+    start: usize,
+    end: usize,
+    target_tm_c: f64,
+) -> Result<PcrPrimerPair, SeqError> {
+    let template = sanitize_dna(template_raw);
+    if template.is_empty() {
+        return Err(SeqError::EmptyInput);
+    }
+    if start == 0 || end <= start || end > template.len() {
+        return Err(SeqError::InvalidArg(format!(
+            "amplicon interval {start}..{end} outside template length {}",
+            template.len()
+        )));
+    }
+    let fwd_region = &template[start - 1..end];
+    let rev_region = reverse_complement(fwd_region);
+    let forward_anneal = pick_anneal_window(fwd_region, target_tm_c);
+    let reverse_anneal = pick_anneal_window(&rev_region, target_tm_c);
+    Ok(PcrPrimerPair {
+        schema: PCR_PRIMER_SCHEMA.to_string(),
+        name: name.to_string(),
+        template_len_bp: template.len(),
+        amplicon_start: start,
+        amplicon_end: end,
+        amplicon_bp: end - start + 1,
+        forward: build_primer_metrics(&format!("{name}_F"), "", forward_anneal),
+        reverse: build_primer_metrics(&format!("{name}_R"), "", reverse_anneal),
+        off_target_hits: 0,
+        release_check: "pending".to_string(),
+    })
+}
+
+/// Markdown report for a computationally designed PCR primer pair.
+pub fn render_pcr_primer_markdown(pair: &PcrPrimerPair) -> String {
+    let mut md = String::new();
+    let _ = writeln!(md, "# SeqCraft PCR Primers: {}\n", pair.name);
+    let _ = writeln!(
+        md,
+        "Template {} bp · amplicon {}-{} ({} bp) · schema `{}`\n",
+        pair.template_len_bp, pair.amplicon_start, pair.amplicon_end, pair.amplicon_bp, pair.schema
+    );
+    md.push_str("| Primer | Len | Anneal Tm | Full Tm | GC% | 3′ GC clamp | Self-dimer flag | Sequence (5′ → 3′) |\n");
+    md.push_str("|---|---:|---:|---:|---:|---|---|---|\n");
+    for primer in [&pair.forward, &pair.reverse] {
+        let _ = writeln!(
+            md,
+            "| `{}` | {} | {:.1}°C | {:.1}°C | {:.1}% | {} | {} | `{}` |",
+            primer.name,
+            primer.length_nt,
+            primer.annealing_tm_c,
+            primer.full_tm_c,
+            primer.gc_pct,
+            if primer.has_gc_clamp_3prime {
+                "yes"
+            } else {
+                "no"
+            },
+            if primer.self_dimer_warning {
+                "flag"
+            } else {
+                "none"
+            },
+            primer.sequence_5_to_3
+        );
+    }
+    md.push_str("\n> Computational primer design · not experimentally validated · no genome-wide off-target search performed. `off_target_hits` is 0 only because no database was queried.\n");
+    md.push_str("> No purchase is executed. Use `vendor-order` for a descriptor or `handoff-genecraft` for in-silico assembly.\n");
+    md
+}
+
+/// One oligo line in a vendor order descriptor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VendorOrderItem {
+    pub name: String,
+    pub sequence_5_to_3: String,
+    pub length_nt: usize,
+}
+
+/// A vendor order descriptor. It records intent; it never places an order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VendorOrder {
+    pub schema: String,
+    pub items: Vec<VendorOrderItem>,
+    pub vendor_hint: String,
+    pub status: String,
+    pub provenance: String,
+    pub release_check: String,
+}
+
+/// Build a vendor order descriptor from a PCR primer pair.
+#[must_use]
+pub fn prepare_vendor_order(pair: &PcrPrimerPair, vendor_hint: &str) -> VendorOrder {
+    let items = [&pair.forward, &pair.reverse]
+        .iter()
+        .map(|p| VendorOrderItem {
+            name: p.name.clone(),
+            sequence_5_to_3: p.sequence_5_to_3.clone(),
+            length_nt: p.length_nt,
+        })
+        .collect();
+    VendorOrder {
+        schema: VENDOR_ORDER_SCHEMA.to_string(),
+        items,
+        vendor_hint: vendor_hint.to_string(),
+        status: "descriptor_only".to_string(),
+        provenance: format!("generated from {}", pair.schema),
+        release_check: pair.release_check.clone(),
+    }
+}
+
+/// Markdown rendering of a vendor order descriptor.
+#[must_use]
+pub fn render_vendor_order_markdown(order: &VendorOrder) -> String {
+    let mut md = String::new();
+    let _ = writeln!(md, "# SeqCraft Vendor Order Descriptor\n");
+    let _ = writeln!(
+        md,
+        "Vendor hint: `{}` · status: `{}`",
+        order.vendor_hint, order.status
+    );
+    let _ = writeln!(
+        md,
+        "Provenance: {} · release check: `{}`\n",
+        order.provenance, order.release_check
+    );
+    md.push_str("| Name | Length | Sequence (5′ → 3′) |\n|---|---:|---|\n");
+    for item in &order.items {
+        let _ = writeln!(
+            md,
+            "| `{}` | {} | `{}` |",
+            item.name, item.length_nt, item.sequence_5_to_3
+        );
+    }
+    md.push_str("\n> Descriptor only. SeqCraft does not contact a supplier, place an order, or transmit telemetry.\n");
+    md
+}
+
+/// Read-only IR passed to GeneCraft for in-silico assembly and verification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneCraftHandoff {
+    pub schema: String,
+    pub insert_sequence: String,
+    pub forward_primer: String,
+    pub reverse_primer: String,
+    pub amplicon_bp: usize,
+    pub expected_product: String,
+    pub release_check: String,
+}
+
+/// Build the GeneCraft handoff. GeneCraft re-applies its own release gate on import.
+pub fn build_genecraft_handoff(
+    pair: &PcrPrimerPair,
+    insert_raw: &str,
+) -> Result<GeneCraftHandoff, SeqError> {
+    let insert = sanitize_dna(insert_raw);
+    if insert.is_empty() {
+        return Err(SeqError::EmptyInput);
+    }
+    Ok(GeneCraftHandoff {
+        schema: GENECRAFT_HANDOFF_SCHEMA.to_string(),
+        insert_sequence: insert,
+        forward_primer: pair.forward.sequence_5_to_3.clone(),
+        reverse_primer: pair.reverse.sequence_5_to_3.clone(),
+        amplicon_bp: pair.amplicon_bp,
+        expected_product: format!("{} amplify_{}", pair.name, pair.amplicon_bp),
+        release_check: "pending".to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,5 +942,33 @@ mod tests {
         let svg = render_plasmid_map_svg(&rep);
         assert!(svg.contains("<svg") && svg.contains("MiS1_SUMO"));
         Ok(())
+    }
+
+    #[test]
+    fn designs_pcr_primers_vendor_descriptor_and_genecraft_handoff() -> Result<(), SeqError> {
+        let template = "GAATTC".to_string() + &"ATGCGTACCTGGACTAGCTAG".repeat(8) + "GGATCC";
+        let pair = design_pcr_primer_pair("demo", &template, 10, 120, 60.0)?;
+        assert_eq!(pair.schema, PCR_PRIMER_SCHEMA);
+        assert_eq!(pair.amplicon_bp, 111);
+        assert!(pair.forward.annealing_tm_c > 40.0);
+        assert!(pair.reverse.annealing_tm_c > 40.0);
+        assert!(render_pcr_primer_markdown(&pair).contains("not experimentally validated"));
+
+        let order = prepare_vendor_order(&pair, "local_vendor_hint");
+        assert_eq!(order.status, "descriptor_only");
+        assert_eq!(order.items.len(), 2);
+        assert!(!render_vendor_order_markdown(&order).contains("purchase executed"));
+
+        let handoff = build_genecraft_handoff(&pair, &template[9..120])?;
+        assert_eq!(handoff.schema, GENECRAFT_HANDOFF_SCHEMA);
+        assert_eq!(handoff.release_check, "pending");
+        assert_eq!(handoff.amplicon_bp, 111);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_amplicon_interval() {
+        let result = design_pcr_primer_pair("bad", "ATGCGT", 3, 3, 60.0);
+        assert!(matches!(result, Err(SeqError::InvalidArg(_))));
     }
 }

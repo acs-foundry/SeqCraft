@@ -7,6 +7,7 @@ members = [
     "crates/seq-cloning",
     "apps/seqcraft-cli",
     "apps/seqcraft",
+    "xtask",
 ]
 
 [workspace.package]

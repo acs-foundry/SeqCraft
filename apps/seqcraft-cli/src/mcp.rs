@@ -9,7 +9,11 @@ use craft_mcp_server::{Effect, Info, Options, Server, Tools, object, string, tex
 use craftbio_sandbox::PathSandbox;
 use craftbio_struct::parse_structure_auto;
 use seq_align::{build_msa_and_evolution, render_evolution_markdown};
-use seq_cloning::{design_cloning_construct, render_cloning_markdown, render_plasmid_map_svg};
+use seq_cloning::{
+    PcrPrimerPair, build_genecraft_handoff, design_cloning_construct, design_pcr_primer_pair,
+    prepare_vendor_order, render_cloning_markdown, render_pcr_primer_markdown,
+    render_plasmid_map_svg, render_vendor_order_markdown,
+};
 use seq_core::{analyze_protein_biophysics, parse_fasta_records, render_biophysics_markdown};
 use seq_homology::{build_homology_model, render_homology_markdown};
 use serde_json::{Value, json};
@@ -23,11 +27,19 @@ impl SeqTools {
     pub fn new(sandbox: PathSandbox) -> Self {
         Self { sandbox }
     }
+
+    fn read_primer_pair(&self, rel: &str) -> Result<PcrPrimerPair, String> {
+        let raw = self
+            .sandbox
+            .read_string(Path::new(rel))
+            .map_err(|e| format!("sandbox read rejected: {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("invalid primer-pair JSON: {e}"))
+    }
 }
 
 impl Tools for SeqTools {
     fn instructions(&self) -> String {
-        "SeqCraft MCP Server (CraftBio Suite): analyze protein biophysics & soluble expression, run BLOSUM62 MSA + ConSurf 1-9 conservation + consensus mutations + Ancestral Sequence Reconstruction (ASR), build comparative 3D homology models from template PDB/mmCIF, and design host-optimized cloning constructs (E. coli/HEK293/CHO/Pichia) with SantaLucia primers & plasmid SVG maps."
+        "SeqCraft MCP Server (CraftBio Suite): analyze protein biophysics & soluble expression, run BLOSUM62 MSA + ConSurf 1-9 conservation + consensus mutations + Ancestral Sequence Reconstruction (ASR), build comparative 3D homology models, design host-optimized cloning constructs with SantaLucia primers & plasmid SVG maps, design computational PCR primer pairs, prepare vendor order descriptors (no purchase executed), and emit read-only GeneCraft handoff IR."
             .to_string()
     }
 
@@ -87,6 +99,53 @@ impl Tools for SeqTools {
                         "out_svg": string("Optional relative sandbox path to write circular plasmid SVG")
                     }),
                     &["sequence"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "design_pcr_primers",
+                "Design Computational PCR Primer Pair",
+                "Design forward/reverse primers for a 1-based template interval using SantaLucia 1998 Tm. No BLAST, genome download or vendor request.",
+                object(
+                    json!({
+                        "template": string("Raw DNA template or FASTA text"),
+                        "start": { "type": "integer", "description": "1-based inclusive amplicon start (default 1)" },
+                        "end": { "type": "integer", "description": "1-based inclusive amplicon end" },
+                        "target_tm_c": { "type": "number", "description": "Target annealing Tm in °C (default 60)" },
+                        "name": string("Primer pair name"),
+                        "out_json": string("Optional relative sandbox path for seqcraft.pcr-primer.v1 JSON"),
+                        "out_md": string("Optional relative sandbox path for Markdown report")
+                    }),
+                    &["template", "end"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "prepare_vendor_order",
+                "Prepare Vendor Order Descriptor",
+                "Build a descriptor-only order from a primer-pair JSON. It never contacts a supplier or places an order.",
+                object(
+                    json!({
+                        "primers_path": string("Relative sandbox path to a seqcraft.pcr-primer.v1 JSON artifact"),
+                        "vendor_hint": string("Non-binding vendor hint"),
+                        "out_json": string("Optional relative sandbox path for the descriptor JSON"),
+                        "out_md": string("Optional relative sandbox path for the descriptor Markdown")
+                    }),
+                    &["primers_path"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "handoff_to_genecraft",
+                "Emit GeneCraft Handoff IR",
+                "Emit read-only seqcraft.genecraft-handoff.v1 IR for in-silico assembly in GeneCraft. GeneCraft re-applies its own release gate.",
+                object(
+                    json!({
+                        "primers_path": string("Relative sandbox path to a seqcraft.pcr-primer.v1 JSON artifact"),
+                        "insert_sequence": string("Insert DNA sequence"),
+                        "out_json": string("Optional relative sandbox path for the handoff JSON")
+                    }),
+                    &["primers_path", "insert_sequence"],
                 ),
                 Effect::Files,
             ),
@@ -182,6 +241,109 @@ impl Tools for SeqTools {
                 }
                 text_result(render_cloning_markdown(&rep), false)
             }
+            "design_pcr_primers" => {
+                let Some(template) = args.get("template").and_then(Value::as_str) else {
+                    return text_result("missing 'template'".to_string(), true);
+                };
+                let start = args.get("start").and_then(Value::as_u64).unwrap_or(1) as usize;
+                let Some(end) = args.get("end").and_then(Value::as_u64) else {
+                    return text_result("missing 'end'".to_string(), true);
+                };
+                let target_tm_c = args
+                    .get("target_tm_c")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(60.0);
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("primer_pair");
+                let pair = match design_pcr_primer_pair(
+                    name,
+                    template,
+                    start,
+                    end as usize,
+                    target_tm_c,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Some(rel) = args.get("out_json").and_then(Value::as_str) {
+                    let json = match serde_json::to_string_pretty(&pair) {
+                        Ok(s) => s,
+                        Err(e) => return text_result(e.to_string(), true),
+                    };
+                    if let Err(e) = self.sandbox.write_bytes(Path::new(rel), json.as_bytes()) {
+                        return text_result(format!("sandbox write rejected: {e}"), true);
+                    }
+                }
+                if let Some(rel) = args.get("out_md").and_then(Value::as_str) {
+                    let md = render_pcr_primer_markdown(&pair);
+                    if let Err(e) = self.sandbox.write_bytes(Path::new(rel), md.as_bytes()) {
+                        return text_result(format!("sandbox write rejected: {e}"), true);
+                    }
+                }
+                text_result(render_pcr_primer_markdown(&pair), false)
+            }
+            "prepare_vendor_order" => {
+                let Some(rel) = args.get("primers_path").and_then(Value::as_str) else {
+                    return text_result("missing 'primers_path'".to_string(), true);
+                };
+                let pair = match self.read_primer_pair(rel) {
+                    Ok(p) => p,
+                    Err(e) => return text_result(e, true),
+                };
+                let hint = args
+                    .get("vendor_hint")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unspecified");
+                let order = prepare_vendor_order(&pair, hint);
+                if let Some(out) = args.get("out_json").and_then(Value::as_str) {
+                    let json = match serde_json::to_string_pretty(&order) {
+                        Ok(s) => s,
+                        Err(e) => return text_result(e.to_string(), true),
+                    };
+                    if let Err(e) = self.sandbox.write_bytes(Path::new(out), json.as_bytes()) {
+                        return text_result(format!("sandbox write rejected: {e}"), true);
+                    }
+                }
+                if let Some(out) = args.get("out_md").and_then(Value::as_str) {
+                    let md = render_vendor_order_markdown(&order);
+                    if let Err(e) = self.sandbox.write_bytes(Path::new(out), md.as_bytes()) {
+                        return text_result(format!("sandbox write rejected: {e}"), true);
+                    }
+                }
+                text_result(render_vendor_order_markdown(&order), false)
+            }
+            "handoff_to_genecraft" => {
+                let Some(rel) = args.get("primers_path").and_then(Value::as_str) else {
+                    return text_result("missing 'primers_path'".to_string(), true);
+                };
+                let pair = match self.read_primer_pair(rel) {
+                    Ok(p) => p,
+                    Err(e) => return text_result(e, true),
+                };
+                let Some(insert) = args.get("insert_sequence").and_then(Value::as_str) else {
+                    return text_result("missing 'insert_sequence'".to_string(), true);
+                };
+                let handoff = match build_genecraft_handoff(&pair, insert) {
+                    Ok(h) => h,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Some(out) = args.get("out_json").and_then(Value::as_str) {
+                    let json = match serde_json::to_string_pretty(&handoff) {
+                        Ok(s) => s,
+                        Err(e) => return text_result(e.to_string(), true),
+                    };
+                    if let Err(e) = self.sandbox.write_bytes(Path::new(out), json.as_bytes()) {
+                        return text_result(format!("sandbox write rejected: {e}"), true);
+                    }
+                }
+                let text = match serde_json::to_string_pretty(&handoff) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                text_result(text, false)
+            }
             other => text_result(format!("unknown SeqCraft MCP tool '{other}'"), true),
         }
     }
@@ -211,19 +373,58 @@ mod tests {
     use craftbio_sandbox::DEFAULT_MAX_FILE_BYTES;
 
     #[test]
-    fn mcp_lists_4_tools_and_blocks_traversal() -> Result<(), Box<dyn std::error::Error>> {
+    fn mcp_lists_7_tools_and_blocks_traversal() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("seqcraft_mcp_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root)?;
-        let sb = PathSandbox::new(Some(root.clone()), Some(root.clone()), DEFAULT_MAX_FILE_BYTES)?;
+        let sb = PathSandbox::new(
+            Some(root.clone()),
+            Some(root.clone()),
+            DEFAULT_MAX_FILE_BYTES,
+        )?;
         let mut t = SeqTools::new(sb);
-        assert_eq!(t.list().len(), 4);
+        assert_eq!(t.list().len(), 7);
         let ok = t.call(
             "analyze_sequence",
             &json!({"id": "MiS1", "sequence": "DTHFRTFRSHSDYRRI"}),
         );
         assert!(ok.to_string().contains("MiS1"));
         assert!(!ok.to_string().contains("\"isError\":true"));
+
+        let primers = t.call(
+            "design_pcr_primers",
+            &json!({
+                "template": "GAATTCATGCGTACCTGGACTAGCTAGGCCTTAAGGATCC",
+                "start": 6,
+                "end": 32,
+                "target_tm_c": 60.0,
+                "name": "mcp_demo",
+                "out_json": "primers.json"
+            }),
+        );
+        assert!(primers.to_string().contains("mcp_demo"));
+        assert!(!primers.to_string().contains("\"isError\":true"));
+        let vendor = t.call(
+            "prepare_vendor_order",
+            &json!( {"primers_path": "primers.json", "vendor_hint": "local", "out_json": "order.json"} ),
+        );
+        assert!(vendor.to_string().contains("descriptor_only"));
+        assert!(!vendor.to_string().contains("\"isError\":true"));
+        let handoff = t.call(
+            "handoff_to_genecraft",
+            &json!({
+                "primers_path": "primers.json",
+                "insert_sequence": "ATGCGTACCTGGACTAGCTAG",
+                "out_json": "handoff.json"
+            }),
+        );
+        assert!(
+            handoff
+                .to_string()
+                .contains("seqcraft.genecraft-handoff.v1")
+        );
+        assert!(!handoff.to_string().contains("\"isError\":true"));
+
         let bad = t.call(
             "homology_model",
             &json!({"target_sequence": "ACDE", "template_path": "../../etc/passwd", "out_pdb": "x.pdb"}),

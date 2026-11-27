@@ -334,7 +334,10 @@ pub fn net_charge_at_ph(seq: &str, ph: f64) -> f64 {
 }
 
 /// Analyze full protein sequence biophysics, solubility/expression score, and PTM liabilities.
-pub fn analyze_protein_biophysics(id: &str, raw_seq: &str) -> Result<ProteinBiophysicsReport, SeqError> {
+pub fn analyze_protein_biophysics(
+    id: &str,
+    raw_seq: &str,
+) -> Result<ProteinBiophysicsReport, SeqError> {
     let seq = sanitize_protein(raw_seq, false);
     if seq.is_empty() {
         return Err(SeqError::EmptyInput);
@@ -427,7 +430,12 @@ pub fn analyze_protein_biophysics(id: &str, raw_seq: &str) -> Result<ProteinBiop
                 kind: "Asp Isomerization / Cleavage".to_string(),
                 position_1based: i + 1,
                 motif: String::from_utf8_lossy(&bytes[i..i + 2]).to_string(),
-                severity: if bytes[i + 1] == b'G' { "Medium" } else { "Low" }.to_string(),
+                severity: if bytes[i + 1] == b'G' {
+                    "Medium"
+                } else {
+                    "Low"
+                }
+                .to_string(),
                 mitigation: "Consider D->E if located in a flexible loop.".to_string(),
             });
         }
@@ -438,7 +446,8 @@ pub fn analyze_protein_biophysics(id: &str, raw_seq: &str) -> Result<ProteinBiop
             position_1based: seq.find('C').map_or(1, |i| i + 1),
             motif: format!("{n_c} Cys total (odd)"),
             severity: "High".to_string(),
-            mitigation: "Risk of covalent dimerization/scrambling; mutate free Cys->Ser/Ala.".to_string(),
+            mitigation: "Risk of covalent dimerization/scrambling; mutate free Cys->Ser/Ala."
+                .to_string(),
         });
     }
 
@@ -479,7 +488,11 @@ pub fn analyze_protein_biophysics(id: &str, raw_seq: &str) -> Result<ProteinBiop
 #[must_use]
 pub fn render_biophysics_markdown(rep: &ProteinBiophysicsReport) -> String {
     let mut md = String::new();
-    let _ = writeln!(md, "# SeqCraft Protein Biophysics & Expression Audit: {}\n", rep.id);
+    let _ = writeln!(
+        md,
+        "# SeqCraft Protein Biophysics & Expression Audit: {}\n",
+        rep.id
+    );
     let _ = writeln!(
         md,
         "- **Length:** `{} aa` | **MW:** `{:.2} Da` (`{:.2} kDa`) | **pI:** `{:.2}` | **Charge (pH 7.4):** `{:+.2}`",

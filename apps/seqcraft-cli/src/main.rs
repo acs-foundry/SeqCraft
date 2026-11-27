@@ -14,8 +14,10 @@ use seq_align::{
     build_msa_and_evolution, paint_consurf_onto_pdb, render_consurf_svg, render_evolution_markdown,
 };
 use seq_cloning::{
-    ExpressionHost, design_cloning_construct, optimize_codons, render_cloning_markdown,
-    render_plasmid_map_svg, santa_lucia_tm_c,
+    ExpressionHost, PcrPrimerPair, build_genecraft_handoff, design_cloning_construct,
+    design_pcr_primer_pair, optimize_codons, prepare_vendor_order, render_cloning_markdown,
+    render_pcr_primer_markdown, render_plasmid_map_svg, render_vendor_order_markdown,
+    santa_lucia_tm_c,
 };
 use seq_core::{analyze_protein_biophysics, parse_fasta_records, render_biophysics_markdown};
 use seq_homology::{build_homology_model, render_homology_markdown};
@@ -48,11 +50,17 @@ enum Commands {
     Msa {
         #[arg(long, help = "Multi-FASTA input file of homologs")]
         fasta: PathBuf,
-        #[arg(long, help = "Optional template PDB/mmCIF to paint ConSurf 1-9 onto B-factors")]
+        #[arg(
+            long,
+            help = "Optional template PDB/mmCIF to paint ConSurf 1-9 onto B-factors"
+        )]
         map_pdb: Option<PathBuf>,
         #[arg(long, default_value_t = 'A')]
         chain: char,
-        #[arg(long, help = "Output PDB with ConSurf conservation painted onto B-factors")]
+        #[arg(
+            long,
+            help = "Output PDB with ConSurf conservation painted onto B-factors"
+        )]
         out_pdb: Option<PathBuf>,
         #[arg(long)]
         out_svg: Option<PathBuf>,
@@ -88,7 +96,11 @@ enum Commands {
         seq: String,
         #[arg(long, default_value = "cds")]
         id: String,
-        #[arg(long, default_value = "ecoli", help = "ecoli | hek293 | cho | pichia | yeast")]
+        #[arg(
+            long,
+            default_value = "ecoli",
+            help = "ecoli | hek293 | cho | pichia | yeast"
+        )]
         host: String,
         #[arg(long)]
         out_fasta: Option<PathBuf>,
@@ -101,7 +113,11 @@ enum Commands {
         seq: String,
         #[arg(long, default_value = "Construct")]
         name: String,
-        #[arg(long, default_value = "pet28a", help = "pet28a | pet28_sumo | pcdna34 | ppicza")]
+        #[arg(
+            long,
+            default_value = "pet28a",
+            help = "pet28a | pet28_sumo | pcdna34 | ppicza"
+        )]
         vector: String,
         #[arg(long, help = "Omit the vector default N-terminal tag")]
         no_tag: bool,
@@ -121,6 +137,49 @@ enum Commands {
         #[arg(long)]
         oligo: String,
     },
+    /// Design forward/reverse PCR primers for a 1-based template interval (computational only).
+    Primers {
+        #[arg(long, help = "Raw DNA sequence or path to a FASTA file")]
+        template: String,
+        #[arg(long, default_value_t = 1, help = "1-based inclusive amplicon start")]
+        start: usize,
+        #[arg(long, help = "1-based inclusive amplicon end")]
+        end: usize,
+        #[arg(long, default_value_t = 60.0, help = "Target annealing Tm in °C")]
+        target_tm: f64,
+        #[arg(long, default_value = "primer_pair")]
+        name: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build a vendor order descriptor from a primer-pair JSON. No order is placed.
+    VendorOrder {
+        #[arg(long, help = "Path to a seqcraft.pcr-primer.v1 JSON artifact")]
+        primers: PathBuf,
+        #[arg(long, default_value = "unspecified", help = "Non-binding vendor hint")]
+        vendor_hint: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build the read-only IR consumed by GeneCraft for in-silico assembly.
+    HandoffGenecraft {
+        #[arg(long, help = "Path to a seqcraft.pcr-primer.v1 JSON artifact")]
+        primers: PathBuf,
+        #[arg(long, help = "Insert DNA sequence or path to a FASTA file")]
+        insert: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the hardened SeqCraft MCP server over stdio (`storytold/craft-mcp-server`).
     Mcp {
         #[arg(long, default_value = ".")]
@@ -137,6 +196,11 @@ fn load_seq_or_fasta(input: &str) -> Result<(String, String), String> {
     } else {
         Ok(("query".to_string(), input.to_string()))
     }
+}
+
+fn load_primer_pair(path: &PathBuf) -> Result<PcrPrimerPair, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    serde_json::from_str(&raw).map_err(|e| e.to_string())
 }
 
 fn run() -> Result<(), String> {
@@ -184,8 +248,8 @@ fn run() -> Result<(), String> {
                     .and_then(|s| s.to_str())
                     .unwrap_or("template");
                 let mut mol = parse_structure_auto(pid, &raw_pdb).map_err(|e| e.to_string())?;
-                let mapped = paint_consurf_onto_pdb(&mut mol, chain, &evo)
-                    .map_err(|e| e.to_string())?;
+                let mapped =
+                    paint_consurf_onto_pdb(&mut mol, chain, &evo).map_err(|e| e.to_string())?;
                 std::fs::write(&pdb_out, write_pdb(&mol)).map_err(|e| e.to_string())?;
                 if !json {
                     eprintln!(
@@ -338,7 +402,94 @@ fn run() -> Result<(), String> {
             }
         }
         Commands::Tm { oligo } => {
-            println!("SantaLucia 1998 Tm (250 nM, 50 mM Na+): {:.1} °C", santa_lucia_tm_c(&oligo));
+            println!(
+                "SantaLucia 1998 Tm (250 nM, 50 mM Na+): {:.1} °C",
+                santa_lucia_tm_c(&oligo)
+            );
+        }
+        Commands::Primers {
+            template,
+            start,
+            end,
+            target_tm,
+            name,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let (_, dna) = load_seq_or_fasta(&template)?;
+            let pair = design_pcr_primer_pair(&name, &dna, start, end, target_tm)
+                .map_err(|e| e.to_string())?;
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&pair).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_pcr_primer_markdown(&pair);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&pair).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::VendorOrder {
+            primers,
+            vendor_hint,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let pair = load_primer_pair(&primers)?;
+            let order = prepare_vendor_order(&pair, &vendor_hint);
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&order).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_vendor_order_markdown(&order);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&order).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::HandoffGenecraft {
+            primers,
+            insert,
+            out_json,
+            json,
+        } => {
+            let pair = load_primer_pair(&primers)?;
+            let (_, dna) = load_seq_or_fasta(&insert)?;
+            let handoff = build_genecraft_handoff(&pair, &dna).map_err(|e| e.to_string())?;
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&handoff).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&handoff).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Handoff IR `{}` · {} bp · release_check `{}` · expected_product `{}`",
+                    handoff.schema,
+                    handoff.amplicon_bp,
+                    handoff.release_check,
+                    handoff.expected_product
+                );
+            }
         }
         Commands::Mcp { workspace } => {
             let sb = PathSandbox::new(

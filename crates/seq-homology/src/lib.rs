@@ -91,10 +91,7 @@ fn place_nerf(
     let d0 = bond_len * theta.cos();
     let d1 = bond_len * theta.sin() * phi.cos();
     let d2 = bond_len * theta.sin() * phi.sin();
-    add3(
-        pc,
-        add3(scale3(bc, d0), add3(scale3(m, d1), scale3(n, d2))),
-    )
+    add3(pc, add3(scale3(bc, d0), add3(scale3(m, d1), scale3(n, d2))))
 }
 
 #[derive(Clone)]
@@ -296,14 +293,12 @@ pub fn build_homology_model(
     if tgt_clean.is_empty() {
         return Err(SeqError::EmptyInput);
     }
-    let ch = template_mol
-        .chain(template_chain)
-        .ok_or_else(|| {
-            SeqError::InvalidArg(format!(
-                "template chain '{template_chain}' not found in {}",
-                template_mol.id
-            ))
-        })?;
+    let ch = template_mol.chain(template_chain).ok_or_else(|| {
+        SeqError::InvalidArg(format!(
+            "template chain '{template_chain}' not found in {}",
+            template_mol.id
+        ))
+    })?;
     let tpl_res: Vec<&craftbio_struct::Residue> = ch
         .residues
         .iter()
@@ -391,7 +386,14 @@ pub fn build_homology_model(
                 let chord = sub3(p1, p0);
                 let u_ch = unit3(chord, [1.0, 0.0, 0.0]);
                 let perp = unit3(
-                    cross3(u_ch, if u_ch[2].abs() < 0.85 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] }),
+                    cross3(
+                        u_ch,
+                        if u_ch[2].abs() < 0.85 {
+                            [0.0, 0.0, 1.0]
+                        } else {
+                            [0.0, 1.0, 0.0]
+                        },
+                    ),
                     [0.0, 1.0, 0.0],
                 );
                 let bulge = (seg_len as f64 * 1.15).clamp(1.8, 7.5);
@@ -555,7 +557,8 @@ pub fn build_homology_model(
     let cov_contrib = (cov_pct / 100.0) * 0.20;
     let geom_contrib = geom_frac * 0.15;
     let clash_pen = (ca_clashes as f64 * 0.04).min(0.35);
-    let qmean = (id_contrib + cov_contrib + geom_contrib + packing_score - clash_pen).clamp(0.10, 0.96);
+    let qmean =
+        (id_contrib + cov_contrib + geom_contrib + packing_score - clash_pen).clamp(0.10, 0.96);
     let z_score = ((qmean - 0.72) * 5.2).clamp(-4.5, 1.5);
 
     let verdict = if aln.identity_pct >= 50.0 && qmean >= 0.65 {

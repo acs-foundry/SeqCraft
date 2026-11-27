@@ -1,0 +1,32 @@
+pkgbase=seqcraft
+pkgname=(seqcraft seqcraft-cli)
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Sequence, evolution, homology and computational primer design studio (CraftBio)"
+arch=('x86_64')
+url="https://github.com/acs-foundry/SeqCraft"
+license=('MIT' 'Apache-2.0')
+depends=('gcc-libs' 'glibc' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'mesa' 'vulkan-icd-loader')
+makedepends=('rust' 'cargo')
+source=("seqcraft-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "seqcraft-$pkgver"
+  cargo build --release --locked --workspace
+}
+
+package_seqcraft() {
+  depends+=('gcc-libs' 'glibc' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'mesa' 'vulkan-icd-loader')
+  install -Dm755 "seqcraft-$pkgver/target/release/seqcraft" "$pkgdir/usr/bin/seqcraft"
+  install -Dm644 "seqcraft-$pkgver/packaging/seqcraft.desktop" "$pkgdir/usr/share/applications/seqcraft.desktop"
+  install -Dm644 "seqcraft-$pkgver/packaging/seqcraft.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/seqcraft.svg"
+  install -Dm644 "seqcraft-$pkgver/LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 "seqcraft-$pkgver/LICENSE-APACHE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}
+
+package_seqcraft-cli() {
+  install -Dm755 "seqcraft-$pkgver/target/release/seqcraft-cli" "$pkgdir/usr/bin/seqcraft-cli"
+  install -Dm644 "seqcraft-$pkgver/LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 "seqcraft-$pkgver/LICENSE-APACHE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}

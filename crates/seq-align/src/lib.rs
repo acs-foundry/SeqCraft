@@ -41,8 +41,8 @@ const BLOSUM62: [[i32; 20]; 20] = [
 
 /// Background Swiss-Prot amino-acid frequencies in `AA_ORDER` for Jensen-Shannon divergence & PSSM.
 const BG_FREQ: [f64; 20] = [
-    0.0825, 0.0553, 0.0406, 0.0545, 0.0137, 0.0393, 0.0675, 0.0707, 0.0227, 0.0596,
-    0.0966, 0.0584, 0.0242, 0.0386, 0.0470, 0.0656, 0.0534, 0.0108, 0.0292, 0.0687,
+    0.0825, 0.0553, 0.0406, 0.0545, 0.0137, 0.0393, 0.0675, 0.0707, 0.0227, 0.0596, 0.0966, 0.0584,
+    0.0242, 0.0386, 0.0470, 0.0656, 0.0534, 0.0108, 0.0292, 0.0687,
 ];
 
 fn aa_idx(c: u8) -> Option<usize> {
@@ -339,7 +339,9 @@ pub fn build_msa_and_evolution(records: &[SeqRecord]) -> Result<MsaEvolutionRepo
 
     // Check whether input is already an aligned MSA of identical lengths
     let already_aligned = records.len() >= 2
-        && records.iter().all(|r| r.sequence.len() == records[0].sequence.len())
+        && records
+            .iter()
+            .all(|r| r.sequence.len() == records[0].sequence.len())
         && records.iter().any(|r| r.sequence.contains('-'));
 
     let aligned_records: Vec<SeqRecord> = if already_aligned || records.len() == 1 {
@@ -429,7 +431,10 @@ pub fn build_msa_and_evolution(records: &[SeqRecord]) -> Result<MsaEvolutionRepo
 
     let n_seq = aligned_records.len();
     let n_col = aligned_records[0].sequence.len();
-    let seq_bytes: Vec<&[u8]> = aligned_records.iter().map(|r| r.sequence.as_bytes()).collect();
+    let seq_bytes: Vec<&[u8]> = aligned_records
+        .iter()
+        .map(|r| r.sequence.as_bytes())
+        .collect();
 
     // Mean pairwise identity to query
     let mut id_sum = 0.0;
@@ -524,7 +529,8 @@ pub fn build_msa_and_evolution(records: &[SeqRecord]) -> Result<MsaEvolutionRepo
             0.0
         };
         let jsd_scaled = (jsd / 0.76).clamp(0.0, 1.0);
-        let jsd_norm = ((0.55 * shannon_cons + 0.45 * jsd_scaled) * (1.0 - gap_frac)).clamp(0.0, 1.0);
+        let jsd_norm =
+            ((0.55 * shannon_cons + 0.45 * jsd_scaled) * (1.0 - gap_frac)).clamp(0.0, 1.0);
         let grade = ((jsd_norm * 8.0).round() as u8 + 1).clamp(1, 9);
 
         // Consensus amino acid & ASR amino acid (phylogeny-weighted posterior)
@@ -644,10 +650,7 @@ fn build_upgma_tree_and_weights(records: &[SeqRecord]) -> (String, Vec<f64>) {
     // Distance-based sequence weights (downweights redundant close homologs for ASR)
     let mut weights = vec![1.0_f64; n];
     for i in 0..n {
-        let close_neighbors: f64 = (0..n)
-            .filter(|&j| dist[i][j] < 0.15)
-            .count()
-            .max(1) as f64;
+        let close_neighbors: f64 = (0..n).filter(|&j| dist[i][j] < 0.15).count().max(1) as f64;
         weights[i] = 1.0 / close_neighbors;
     }
 
@@ -689,8 +692,8 @@ fn build_upgma_tree_and_weights(records: &[SeqRecord]) -> (String, Vec<f64>) {
             if m == bi || m == bj {
                 continue;
             }
-            let dm = (cur_dist[bi][m] * (sa as f64) + cur_dist[bj][m] * (sb as f64))
-                / (new_size as f64);
+            let dm =
+                (cur_dist[bi][m] * (sa as f64) + cur_dist[bj][m] * (sb as f64)) / (new_size as f64);
             new_row.push(dm);
         }
 
@@ -800,7 +803,13 @@ pub fn render_consurf_svg(rep: &MsaEvolutionReport) -> String {
     };
 
     let mut bars = String::new();
-    let label_step = if n <= 32 { 1 } else if n <= 80 { 5 } else { 10 };
+    let label_step = if n <= 32 {
+        1
+    } else if n <= 80 {
+        5
+    } else {
+        10
+    };
     for (i, c) in rep.columns.iter().enumerate() {
         let x = pad_l + (i as f64) * bw;
         let bh = (f64::from(c.consurf_grade_1_9) / 9.0) * ph;
@@ -855,8 +864,16 @@ pub fn render_evolution_markdown(rep: &MsaEvolutionReport) -> String {
         "- **Aligned Homologs:** `{}` | **Columns:** `{}` | **Mean Identity to Query:** `{:.1}%`",
         rep.num_sequences, rep.alignment_columns, rep.mean_identity_to_query_pct
     );
-    let strict = rep.columns.iter().filter(|c| c.consurf_grade_1_9 >= 8).count();
-    let variable = rep.columns.iter().filter(|c| c.consurf_grade_1_9 <= 3).count();
+    let strict = rep
+        .columns
+        .iter()
+        .filter(|c| c.consurf_grade_1_9 >= 8)
+        .count();
+    let variable = rep
+        .columns
+        .iter()
+        .filter(|c| c.consurf_grade_1_9 <= 3)
+        .count();
     let _ = writeln!(
         md,
         "- **Strictly Conserved Sites (ConSurf 8–9):** `{strict}` | **Variable Sites (1–3):** `{variable}`"

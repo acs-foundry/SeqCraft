@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=SeqCraft
+GenericName=Sequence Design Studio
+Comment=Computational sequence, primer and candidate design for CraftBio
+Exec=seqcraft %f
+Icon=seqcraft
+Terminal=false
+Categories=Science;Biology;Chemistry;
+Keywords=seqcraft;sequence;primer;pcr;alignment;cloning;craftbio;
+MimeType=text/plain;chemical/x-fasta;application/json;
+StartupWMClass=SeqCraft
+StartupNotify=true
