@@ -25,13 +25,14 @@ use seq_design::{
     design_pegrna, design_shrna, design_sirna, render_guides_markdown, render_offtarget_markdown,
     render_oligo_markdown, render_pegrna_markdown,
 };
+use seq_fetch::{ExternalSource, fetch_external_record, parse_payload, render_external_markdown};
 use seq_homology::{build_homology_model, render_homology_markdown};
 
 #[derive(Parser)]
 #[command(
     name = "seqcraft-cli",
     version,
-    about = "SeqCraft: Pure-Rust Sequence Biophysics, MSA/ConSurf/ASR, Homology Modeling, Cloning, Oligo/Guide Design & Handoff (CraftBio Suite)"
+    about = "SeqCraft: Pure-Rust Sequence Biophysics, MSA/ConSurf/ASR, Homology Modeling, Cloning, Oligo/Guide Design, Explicit External Fetch & Handoff (CraftBio Suite)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -259,6 +260,26 @@ enum Commands {
         max_mismatches: usize,
         #[arg(long, default_value = "none", help = "none | spcas9 | cas12a")]
         pam_filter: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch a public record from NCBI/UniProt/Ensembl only with explicit opt-in.
+    Fetch {
+        #[arg(long, help = "ncbi | uniprot | ensembl")]
+        source: String,
+        #[arg(
+            long,
+            help = "Public accession (letters, digits, '-', '_', '.' or '|')"
+        )]
+        accession: String,
+        #[arg(long, help = "Explicit opt-in: allow one HTTPS request for this call")]
+        allow_network: bool,
+        #[arg(long, help = "Parse a saved payload instead of opening the network")]
+        payload_file: Option<PathBuf>,
         #[arg(long)]
         out_json: Option<PathBuf>,
         #[arg(long)]
@@ -727,6 +748,52 @@ fn run() -> Result<(), String> {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&audit).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::Fetch {
+            source,
+            accession,
+            allow_network,
+            payload_file,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let source = ExternalSource::parse(&source).map_err(|e| e.to_string())?;
+            let record = match (allow_network, payload_file) {
+                (true, Some(_)) => {
+                    return Err(
+                        "use either --allow-network or --payload-file, not both".to_string()
+                    );
+                }
+                (false, None) => {
+                    return Err(
+                        "network disabled: pass --allow-network or --payload-file".to_string()
+                    );
+                }
+                (true, None) => {
+                    fetch_external_record(source, &accession, true).map_err(|e| e.to_string())?
+                }
+                (false, Some(path)) => {
+                    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    parse_payload(source, &accession, &text).map_err(|e| e.to_string())?
+                }
+            };
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_external_markdown(&record);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?
                 );
             } else {
                 println!("{md}");

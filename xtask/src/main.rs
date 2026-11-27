@@ -46,6 +46,12 @@ const WORKSPACE_LAYERS: &[LayerSpec] = &[
         role: "oligos, guías y auditoría local",
     },
     LayerSpec {
+        name: "seq-fetch",
+        rel_dir: "crates/seq-fetch",
+        layer: 2,
+        role: "adaptadores externos bajo demanda",
+    },
+    LayerSpec {
         name: "seq-cloning",
         rel_dir: "crates/seq-cloning",
         layer: 2,

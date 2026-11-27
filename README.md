@@ -1,8 +1,8 @@
 # SeqCraft
 
-**Estado:** F0–F2 entregados localmente (`v1.0.0`, trabajo sin publicar).
+**Estado:** F0–F3 entregados localmente (`v1.0.0`, trabajo sin publicar).
 
-SeqCraft es la aplicación pública de CraftBio que responde a **qué secuencia candidata se diseña y con qué destino**. Cubre biofísica de secuencia, evolución (MSA/ConSurf/ASR), modelado comparativo, optimización de codones, primers de PCR, **oligos y guías (siRNA, ASO, miRNA, shRNA, CRISPR, pegRNA)**, auditoría local de off-target, descriptor de pedido a proveedor y handoff a GeneCraft.
+SeqCraft es la aplicación pública de CraftBio que responde a **qué secuencia candidata se diseña y con qué destino**. Cubre biofísica de secuencia, evolución (MSA/ConSurf/ASR), modelado comparativo, optimización de codones, primers de PCR, **oligos y guías (siRNA, ASO, miRNA, shRNA, CRISPR, pegRNA)**, auditoría local de off-target, adaptadores públicos bajo demanda, descriptor de pedido a proveedor y handoff a GeneCraft.
 
 Es un modelo computacional. No ejecuta compras, no fabrica físicamente, no genera protocolos húmedos y no afirma actividad biológica ni éxito experimental.
 
@@ -10,7 +10,7 @@ Es un modelo computacional. No ejecuta compras, no fabrica físicamente, no gene
 
 | App | Dueño de |
 |---|---|
-| **SeqCraft** | diseño de candidatos, primers, oligos y guías; scoring local; descriptor de pedido; IR de handoff |
+| **SeqCraft** | diseño de candidatos, primers, oligos y guías; scoring local; adaptadores externos explícitos; descriptor de pedido; IR de handoff |
 | **GeneCraft** (privado) | PCR *in silico*, gel virtual, clonación, vector map, historial y `ComplianceGate` |
 | **BiomolCraft** (público) | plegado 2D/3D y estructura molecular |
 
@@ -23,6 +23,7 @@ Dependencia: `GeneCraft → SeqCraft → BiomolCraft`. SeqCraft nunca depende de
 | L0 | `crates/seq-core` | IR de secuencia, FASTA/A3M/Clustal, biofísica y traducción |
 | L1 | `crates/seq-align` | MSA BLOSUM62, ConSurf 1–9, consenso y ASR |
 | L1 | `crates/seq-design` | siRNA/ASO/miRNA/shRNA, guías CRISPR, pegRNA y off-target local |
+| L2 | `crates/seq-fetch` | NCBI/UniProt/Ensembl solo bajo demanda, con procedencia |
 | L2 | `crates/seq-homology` | modelado comparativo y QC estadístico |
 | L2 | `crates/seq-cloning` | codones, Tm SantaLucia 1998, primers, pedido y handoff |
 | L3 | `apps/seqcraft-cli` | CLI headless y servidor MCP con `PathSandbox` |
@@ -72,6 +73,14 @@ cargo run -p seqcraft-cli -- offtarget --query ACGTACGTACGTACGTACGT \
   --fasta targets.fasta --seed-start 2 --seed-end 8 --pam-filter spcas9 \
   --out-json out/offtarget.json --out-md out/offtarget.md
 
+# F3: parsear una respuesta guardada sin abrir red.
+cargo run -p seqcraft-cli -- fetch --source uniprot --accession P0DTC2 \
+  --payload-file saved/uniprot.fasta --out-json out/external.json --out-md out/external.md
+
+# F3: una única petición HTTPS, solo porque se pide explícitamente.
+cargo run -p seqcraft-cli -- fetch --source ncbi --accession NM_000546 \
+  --allow-network --out-json out/external.json
+
 cargo run -p seqcraft-cli -- mcp --workspace ./data
 ```
 
@@ -79,11 +88,13 @@ cargo run -p seqcraft-cli -- mcp --workspace ./data
 
 Las modalidades de `oligo` son `sirna`, `aso`, `mirna_mimic`, `mirna_antagomir` y `shrna`. Las nucleasas son `spcas9` (PAM `NGG`) y `cas12a` (PAM `TTTV`). Las secuencias se guardan en notación ADN; sustituye `T` por `U` si las vas a usar como ARN.
 
+`fetch` exige **una** de estas dos vías: `--payload-file` (sin red) o `--allow-network` (una petición HTTPS para esa llamada). Sin ninguna, falla; con ambas, falla. Nunca hay descarga en arranque, en tests ni en background.
+
 ## MCP tools
 
-`analyze_sequence`, `msa_consurf_asr`, `homology_model`, `design_cloning`, `design_pcr_primers`, `prepare_vendor_order`, `handoff_to_genecraft`, `design_oligo`, `design_guides`, `design_pegrna`, `audit_offtarget`.
+`analyze_sequence`, `msa_consurf_asr`, `homology_model`, `design_cloning`, `design_pcr_primers`, `prepare_vendor_order`, `handoff_to_genecraft`, `design_oligo`, `design_guides`, `design_pegrna`, `audit_offtarget`, `fetch_external_record`.
 
-Todas las lecturas y escrituras pasan por `craftbio_sandbox::PathSandbox`. La herramienta de pedido solo produce un descriptor; no hay tool que compre ni que abra red. `audit_offtarget` solo lee la FASTA que le pasas como argumento.
+Todas las lecturas y escrituras pasan por `craftbio_sandbox::PathSandbox`. La herramienta de pedido solo produce un descriptor; no hay tool que compre ni que abra red. `audit_offtarget` solo lee la FASTA que le pasas como argumento. `fetch_external_record` tiene `allow_network: false` por defecto: sin ese flag explícito, solo puede usar `payload_text`.
 
 ## Esquemas IR
 
@@ -94,6 +105,7 @@ Todas las lecturas y escrituras pasan por `craftbio_sandbox::PathSandbox`. La he
 - `seqcraft.guide.v1` — nuclease, PAM, spacer, hebra, coordenadas 1-based y score heurístico.
 - `seqcraft.pegrna.v1` — spacer, PBS, RT-template y longitud total.
 - `seqcraft.offtarget-audit.v1` — consulta, registros escaneados, seed, tolerancia, PAM y hits.
+- `seqcraft.external-record.v1` — fuente, acceso, endpoint, SHA-256 del payload, marca de tiempo y `network_used`.
 
 ## Desktop e instalación local
 
@@ -109,4 +121,4 @@ seqcraft-cli --help   # CLI
 
 ## Alcance científico
 
-Todo resultado es una predicción computacional. En los diseños, `off_target_hits` es 0 solo cuando no se ejecutó una búsqueda; en la auditoría local, 0 hits significa únicamente que no hubo coincidencias en la FASTA aportada. Ninguno de los dos casos demuestra ausencia de off-targets en un genoma o transcriptoma completo. La validación experimental, la síntesis física y la compra quedan fuera de la aplicación y deben decidirse por el usuario.
+Todo resultado es una predicción computacional. En los diseños, `off_target_hits` es 0 solo cuando no se ejecutó una búsqueda; en la auditoría local, 0 hits significa únicamente que no hubo coincidencias en la FASTA aportada. Ninguno de los dos casos demuestra ausencia de off-targets en un genoma o transcriptoma completo. Un registro externo es una captura con procedencia, no una anotación validada. La validación experimental, la síntesis física y la compra quedan fuera de la aplicación y deben decidirse por el usuario.

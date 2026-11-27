@@ -20,6 +20,7 @@ use seq_design::{
     design_pegrna, design_shrna, design_sirna, render_guides_markdown, render_offtarget_markdown,
     render_oligo_markdown, render_pegrna_markdown,
 };
+use seq_fetch::{ExternalSource, fetch_external_record, parse_payload, render_external_markdown};
 use seq_homology::{build_homology_model, render_homology_markdown};
 use serde_json::{Value, json};
 
@@ -54,7 +55,7 @@ impl SeqTools {
 
 impl Tools for SeqTools {
     fn instructions(&self) -> String {
-        "SeqCraft MCP Server (CraftBio Suite): analyze protein biophysics & soluble expression, run BLOSUM62 MSA + ConSurf 1-9 conservation + consensus mutations + ASR, build comparative 3D homology models, design host-optimized cloning constructs with plasmid SVG maps, design computational PCR primer pairs, design siRNA/ASO/miRNA/shRNA candidates, CRISPR guide and pegRNA descriptors, run a local FASTA off-target audit (no external database), prepare vendor order descriptors (no purchase executed), and emit read-only GeneCraft handoff IR."
+        "SeqCraft MCP Server (CraftBio Suite): analyze protein biophysics & soluble expression, run BLOSUM62 MSA + ConSurf 1-9 conservation + consensus mutations + ASR, build comparative 3D homology models, design host-optimized cloning constructs with plasmid SVG maps, design computational PCR primer pairs, design siRNA/ASO/miRNA/shRNA candidates, CRISPR guide and pegRNA descriptors, run a local FASTA off-target audit (no external database), fetch NCBI/UniProt/Ensembl records only when allow_network is explicitly true, prepare vendor order descriptors (no purchase executed), and emit read-only GeneCraft handoff IR."
             .to_string()
     }
 
@@ -233,6 +234,23 @@ impl Tools for SeqTools {
                         "out_md": string("Optional relative sandbox path for Markdown report")
                     }),
                     &["query", "fasta"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "fetch_external_record",
+                "Fetch Public Sequence Record (Explicit Opt-in)",
+                "Fetch one public record from NCBI, UniProt or Ensembl. Network access happens only when allow_network is explicitly true; otherwise supply payload_text to parse a saved response offline.",
+                object(
+                    json!({
+                        "source": string("ncbi | uniprot | ensembl"),
+                        "accession": string("Public accession (letters, digits, '-', '_', '.' or '|')"),
+                        "allow_network": { "type": "boolean", "description": "Explicit opt-in for one HTTPS request (default false)" },
+                        "payload_text": string("Saved payload to parse offline instead of using the network"),
+                        "out_json": string("Optional relative sandbox path for seqcraft.external-record.v1 JSON"),
+                        "out_md": string("Optional relative sandbox path for Markdown report")
+                    }),
+                    &["source", "accession"],
                 ),
                 Effect::Files,
             ),
@@ -597,6 +615,59 @@ impl Tools for SeqTools {
                 }
                 text_result(md, false)
             }
+            "fetch_external_record" => {
+                let Some(source_raw) = args.get("source").and_then(Value::as_str) else {
+                    return text_result("missing 'source'".to_string(), true);
+                };
+                let source = match ExternalSource::parse(source_raw) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let Some(accession) = args.get("accession").and_then(Value::as_str) else {
+                    return text_result("missing 'accession'".to_string(), true);
+                };
+                let allow_network = args
+                    .get("allow_network")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let payload = args.get("payload_text").and_then(Value::as_str);
+                let record = match (allow_network, payload) {
+                    (true, Some(_)) => {
+                        return text_result(
+                            "use either allow_network or payload_text, not both".to_string(),
+                            true,
+                        );
+                    }
+                    (false, None) => {
+                        return text_result(
+                            "network disabled: pass allow_network: true or payload_text"
+                                .to_string(),
+                            true,
+                        );
+                    }
+                    (true, None) => match fetch_external_record(source, accession, true) {
+                        Ok(r) => r,
+                        Err(e) => return text_result(e.to_string(), true),
+                    },
+                    (false, Some(text)) => match parse_payload(source, accession, text) {
+                        Ok(r) => r,
+                        Err(e) => return text_result(e.to_string(), true),
+                    },
+                };
+                let json = match serde_json::to_string_pretty(&record) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Err(e) = self.write_text(args.get("out_json").and_then(Value::as_str), &json)
+                {
+                    return text_result(e, true);
+                }
+                let md = render_external_markdown(&record);
+                if let Err(e) = self.write_text(args.get("out_md").and_then(Value::as_str), &md) {
+                    return text_result(e, true);
+                }
+                text_result(md, false)
+            }
             other => text_result(format!("unknown SeqCraft MCP tool '{other}'"), true),
         }
     }
@@ -626,7 +697,7 @@ mod tests {
     use craftbio_sandbox::DEFAULT_MAX_FILE_BYTES;
 
     #[test]
-    fn mcp_lists_11_tools_and_blocks_traversal() -> Result<(), Box<dyn std::error::Error>> {
+    fn mcp_lists_12_tools_and_blocks_traversal() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("seqcraft_mcp_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root)?;
@@ -636,7 +707,7 @@ mod tests {
             DEFAULT_MAX_FILE_BYTES,
         )?;
         let mut t = SeqTools::new(sb);
-        assert_eq!(t.list().len(), 11);
+        assert_eq!(t.list().len(), 12);
         let ok = t.call(
             "analyze_sequence",
             &json!({"id": "MiS1", "sequence": "DTHFRTFRSHSDYRRI"}),
@@ -734,6 +805,24 @@ mod tests {
         );
         assert!(audit.to_string().contains("Local Off-target Audit"));
         assert!(!audit.to_string().contains("\"isError\":true"));
+
+        let external = t.call(
+            "fetch_external_record",
+            &json!({
+                "source": "uniprot",
+                "accession": "P0DTC2",
+                "payload_text": ">sp|P0DTC2|SPIKE_SARS2\nACDEFGHIKLMNPQRSTVWY\n",
+                "out_json": "external.json"
+            }),
+        );
+        assert!(external.to_string().contains("External Record"));
+        assert!(!external.to_string().contains("\"isError\":true"));
+        let denied = t.call(
+            "fetch_external_record",
+            &json!({"source": "uniprot", "accession": "P0DTC2"}),
+        );
+        assert!(denied.to_string().contains("\"isError\":true"));
+        assert!(denied.to_string().contains("network disabled"));
 
         let bad = t.call(
             "homology_model",
