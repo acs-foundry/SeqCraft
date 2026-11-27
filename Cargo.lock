@@ -2872,7 +2872,10 @@ dependencies = [
  "seq-align",
  "seq-cloning",
  "seq-core",
+ "seq-design",
+ "seq-fetch",
  "seq-homology",
+ "serde_json",
 ]
 
 [[package]]

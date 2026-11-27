@@ -1,6 +1,6 @@
 # SeqCraft — Plan de construcción (esquema CraftBio)
 
-Estado: **F0/F1/F2/F3 entregados localmente**, 2026-11-27.
+Estado: **F0/F1/F2/F3/F4 entregados localmente**, 2026-11-27.
 Repo: `/home/acs/Datos/Projects/dev/data/SeqCraft` · `v1.0.0` · `MIT OR Apache-2.0` · Rust `edition 2024`.
 
 ## 0. Punto de partida real
@@ -51,7 +51,7 @@ MCP (12 tools): `analyze_sequence`, `msa_consurf_asr`, `homology_model`, `design
 - **F1 — Primers y destino ✅:** Tm SantaLucia reutilizado, par forward/reverse, descriptor de pedido y handoff a GeneCraft; 3 tools MCP nuevos.
 - **F2 — Oligos y guías ✅:** `seq-design` L1 con siRNA, ASO gapmer, miRNA mímico/antagomir, shRNA, guías SpCas9 NGG y Cas12a TTTV en ambas hebras, pegRNA y auditoría local de seed+PAM sobre FASTA del usuario; 6 tests nuevos y 4 tools MCP nuevos.
 - **F3 — API bajo demanda ✅:** `seq-fetch` L2 con adaptadores NCBI/UniProt/Ensembl, validación de accession, `allow_network` explícito, parseo offline de payloads guardados, SHA-256 del payload, timestamp unix y `network_used`; 4 tests nuevos y 1 tool MCP nuevo.
-- **F4 — GUI (pendiente):** panel de oligos/primers/pedido/handoff/fetch. La GUI ya incluye tutoriales y mini-apps de un commit concurrente (`e68eb17`), pero no este panel.
+- **F4 — Panel GUI ✅:** `apps/seqcraft/src/design.rs` añade la mini-app «🎯 Candidatos & Pedido» con cinco subpestañas (primers/pedido/handoff, oligos, guías/pegRNA, off-target local y fetch con opt-in) y quinta pestaña clásica. Guardado JSON solo bajo pulsación explícita. La GUI conserva los tutoriales y mini-apps del commit concurrente (`e68eb17`).
 
 ## 6. Verificación obligatoria
 
@@ -62,7 +62,7 @@ env -u CRAFT_DATA_DIR cargo test --workspace
 cargo xtask layers
 ```
 
-Última pasada: 21 tests en verde y 9 crates con 0 violaciones de capa. `CRAFT_DATA_DIR` se anula en tests. `#![forbid(unsafe_code)]` y los seis lints clippy denegados en todo el workspace.
+Última pasada: 25 tests en verde y 9 crates con 0 violaciones de capa. La GUI arranca sin errores (arranque de 6 s con timeout, sin stderr). `CRAFT_DATA_DIR` se anula en tests. `#![forbid(unsafe_code)]` y los seis lints clippy denegados en todo el workspace.
 
 ## 7. Gobernanza
 

@@ -19,4 +19,7 @@ egui.workspace = true
 seq-align.workspace = true
 seq-cloning.workspace = true
 seq-core.workspace = true
+seq-design.workspace = true
+seq-fetch.workspace = true
 seq-homology.workspace = true
+serde_json.workspace = true

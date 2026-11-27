@@ -1,6 +1,6 @@
 # SeqCraft
 
-**Estado:** F0–F3 entregados localmente (`v1.0.0`, trabajo sin publicar).
+**Estado:** F0–F4 entregados localmente (`v1.0.0`, trabajo sin publicar).
 
 SeqCraft es la aplicación pública de CraftBio que responde a **qué secuencia candidata se diseña y con qué destino**. Cubre biofísica de secuencia, evolución (MSA/ConSurf/ASR), modelado comparativo, optimización de codones, primers de PCR, **oligos y guías (siRNA, ASO, miRNA, shRNA, CRISPR, pegRNA)**, auditoría local de off-target, adaptadores públicos bajo demanda, descriptor de pedido a proveedor y handoff a GeneCraft.
 
@@ -27,7 +27,7 @@ Dependencia: `GeneCraft → SeqCraft → BiomolCraft`. SeqCraft nunca depende de
 | L2 | `crates/seq-homology` | modelado comparativo y QC estadístico |
 | L2 | `crates/seq-cloning` | codones, Tm SantaLucia 1998, primers, pedido y handoff |
 | L3 | `apps/seqcraft-cli` | CLI headless y servidor MCP con `PathSandbox` |
-| L3 | `apps/seqcraft` | GUI `egui`/`eframe` |
+| L3 | `apps/seqcraft` | GUI `egui`/`eframe` con panel flotante «🎯 Candidatos & Pedido» (F4) |
 | L4 | `xtask` | `cargo xtask layers` |
 
 ## Verificar
@@ -106,6 +106,18 @@ Todas las lecturas y escrituras pasan por `craftbio_sandbox::PathSandbox`. La he
 - `seqcraft.pegrna.v1` — spacer, PBS, RT-template y longitud total.
 - `seqcraft.offtarget-audit.v1` — consulta, registros escaneados, seed, tolerancia, PAM y hits.
 - `seqcraft.external-record.v1` — fuente, acceso, endpoint, SHA-256 del payload, marca de tiempo y `network_used`.
+
+## Panel GUI (F4)
+
+La GUI incluye la mini-app flotante **🎯 Candidatos & Pedido**, movible, redimensionable y ampliable como las demás. También está como pestaña clásica «5. Candidatos & Pedido». Sus cinco subpestañas son:
+
+- **Primers & Pedido:** par forward/reverse con Tm SantaLucia, descriptor `descriptor_only` y handoff a GeneCraft con `release_check: "pending"`.
+- **Oligos:** siRNA, ASO gapmer, miRNA mímico/antagomir y shRNA.
+- **Guías & pegRNA:** escaneo SpCas9/Cas12a en ambas hebras y descriptor de pegRNA.
+- **Off-target local:** auditoría sobre la FASTA pegada, sin base de datos externa.
+- **Fetch bajo demanda:** NCBI/UniProt/Ensembl solo si marcas el opt-in «Autorizo explícitamente UNA petición HTTPS»; si no, se parsea un payload guardado sin abrir red.
+
+El botón «Guardar artefacto visible» escribe el IR de la subpestaña activa en la ruta indicada; no hay escritura ni petición automática en arranque.
 
 ## Desktop e instalación local
 

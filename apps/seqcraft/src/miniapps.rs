@@ -12,6 +12,7 @@ pub enum MiniAppId {
     MsaEvolution,
     Homology3D,
     CloningBuild,
+    Design,
 }
 
 /// Descriptive metadata and plain-Spanish didactic documentation for each SeqCraft Mini-App.
@@ -83,6 +84,17 @@ pub const ALL_MINI_APPS: &[MiniAppMeta] = &[
         default_size: [620.0, 560.0],
         default_offset: [222.0, 150.0],
         accent_rgb: [245, 158, 11],
+    },
+    MiniAppMeta {
+        id: MiniAppId::Design,
+        short_label: "🎯 Candidatos & Pedido",
+        window_title: "🎯 Candidatos: Primers, Oligos, Guías, Off-target y Pedido",
+        what_it_does: "Diseña primers de PCR, oligos (siRNA/ASO/miRNA/shRNA), guías CRISPR y pegRNA; audita off-target sobre tu FASTA; prepara descriptor de pedido y handoff a GeneCraft; consulta registros públicos solo con opt-in explícito.",
+        when_to_use: "Cuando necesitas decidir QUÉ secuencia candidata sintetizar o pedir, antes de construir el constructo en GeneCraft.",
+        io_summary: "Entrada: plantilla ADN / secuencia / FASTA local → Salida: IR JSON, informes Markdown, descriptor de pedido y handoff con release_check pendiente.",
+        default_size: [680.0, 620.0],
+        default_offset: [268.0, 164.0],
+        accent_rgb: [239, 68, 68],
     },
 ];
 
@@ -212,6 +224,6 @@ mod tests {
             assert!(!m.when_to_use.is_empty());
             assert!(!m.io_summary.is_empty());
         }
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 6);
     }
 }

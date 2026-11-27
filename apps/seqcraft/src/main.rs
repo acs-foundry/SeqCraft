@@ -2,8 +2,11 @@
 
 //! `seqcraft` — Pure-Rust `egui` Studio for Sequence Biophysics, MSA / ConSurf 1–9 / ASR,
 //! Comparative Homology Modeling, Molecular Cloning & Codon Optimization, with Interactive
-//! Tutorials, Movable/Expandable Floating Mini-Apps, and Craft Link v1 handoff into `BiomolCraft`.
+//! Tutorials, Movable/Expandable Floating Mini-Apps, Candidate Design (primers, oligos,
+//! guides, pegRNA, local off-target, vendor descriptor, GeneCraft handoff and explicit fetch),
+//! and Craft Link v1 handoff into `BiomolCraft`.
 
+mod design;
 mod miniapps;
 mod tutorials;
 
@@ -11,6 +14,7 @@ use std::path::PathBuf;
 
 use craftbio_scene::{CraftBioLinkServer, discover_craft_instances, send_dsl_via_craft_link};
 use craftbio_struct::parse_structure_auto;
+use design::DesignStudio;
 use eframe::egui;
 use miniapps::{ALL_MINI_APPS, MiniAppId, WorkspaceWindows, mini_app_meta, render_mini_app_header};
 use seq_align::{MsaEvolutionReport, build_msa_and_evolution, render_evolution_markdown};
@@ -31,12 +35,14 @@ enum SeqTab {
     MsaEvolution,
     Homology,
     Cloning,
+    Design,
 }
 
 struct SeqCraftApp {
     tab: SeqTab,
     workspace: WorkspaceWindows,
     tutorial_state: TutorialState,
+    design: DesignStudio,
     _link_server: Option<CraftBioLinkServer>,
     status_line: String,
 
@@ -84,8 +90,9 @@ ETHFRTFRSHADYRRV"
             tab: SeqTab::Biophysics,
             workspace: WorkspaceWindows::default(),
             tutorial_state: TutorialState::default(),
+            design: DesignStudio::default(),
             _link_server: link,
-            status_line: "SeqCraft v1.0.0 listo (PathCraft → SeqCraft → BiomolCraft / GeneCraft)."
+            status_line: "SeqCraft v1.0.0 listo — diseña candidatos aquí; construye en GeneCraft; estructura en BiomolCraft."
                 .to_string(),
             seq_id: "MiS1_SOCS1_KIR".to_string(),
             seq_input: default_seq,
@@ -583,6 +590,7 @@ impl SeqCraftApp {
                         MiniAppId::MsaEvolution => self.ui_msa_evolution_section(ui),
                         MiniAppId::Homology3D => self.ui_homology_section(ui),
                         MiniAppId::CloningBuild => self.ui_cloning_section(ui),
+                        MiniAppId::Design => self.design.ui(ui, &mut self.status_line),
                     });
             });
 
@@ -643,6 +651,7 @@ impl eframe::App for SeqCraftApp {
                     );
                     ui.selectable_value(&mut self.tab, SeqTab::Homology, "3. Homology Modeling");
                     ui.selectable_value(&mut self.tab, SeqTab::Cloning, "4. Codon Opt & Cloning");
+                    ui.selectable_value(&mut self.tab, SeqTab::Design, "5. Candidatos & Pedido");
                 });
             }
         });
@@ -666,6 +675,7 @@ impl eframe::App for SeqCraftApp {
                         SeqTab::MsaEvolution => self.ui_msa_evolution_section(ui),
                         SeqTab::Homology => self.ui_homology_section(ui),
                         SeqTab::Cloning => self.ui_cloning_section(ui),
+                        SeqTab::Design => self.design.ui(ui, &mut self.status_line),
                     }
                 } else {
                     self.ui_overview_dashboard(ui);

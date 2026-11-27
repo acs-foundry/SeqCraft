@@ -38,6 +38,17 @@ Cambios notables de **SeqCraft**.
 - El arranque, los tests y el cobre MCP siguen sin red; solo la llamada explícita con `--allow-network` o `allow_network: true` abre una conexión.
 - La documentación declara que un registro externo es una captura con procedencia, no una anotación validada.
 
+### Added (F4)
+- `apps/seqcraft/src/design.rs`: panel «🎯 Candidatos & Pedido» con cinco subpestañas (primers/pedido/handoff, oligos, guías/pegRNA, off-target local y fetch bajo demanda).
+- Nueva mini-app flotante `MiniAppId::Design`, movible/redimensionable/ampliable, y quinta pestaña en modo clásico.
+- Botón explícito «Guardar artefacto visible»: serializa el IR activo a la ruta indicada; sin escritura automática.
+- Fetch solo con checkbox de opt-in; sin red en arranque, telemetría ni descarga automática.
+- 4 tests nuevos del panel; total 25 tests en verde y 9 crates con 0 violaciones de capa.
+
+### Changed (F4)
+- La GUI usa `seq-design`, `seq-fetch` y `serde_json`; el estado del panel vive en memoria y no modifica los flujos de tutoriales ya existentes.
+- Los informes de la GUI repiten la salvaguarda: `release_check` pendiente, sin compra ni afirmación de eficacia.
+
 ## [1.0.0] — 2026-11-25
 
 ### Added
