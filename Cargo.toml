@@ -5,6 +5,7 @@ members = [
     "crates/seq-align",
     "crates/seq-homology",
     "crates/seq-cloning",
+    "crates/seq-design",
     "apps/seqcraft-cli",
     "apps/seqcraft",
     "xtask",
@@ -39,6 +40,7 @@ seq-core = { path = "crates/seq-core" }
 seq-align = { path = "crates/seq-align" }
 seq-homology = { path = "crates/seq-homology" }
 seq-cloning = { path = "crates/seq-cloning" }
+seq-design = { path = "crates/seq-design" }
 
 clap = { version = "4.5", features = ["derive"] }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }

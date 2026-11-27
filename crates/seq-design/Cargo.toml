@@ -1,0 +1,15 @@
+[package]
+name = "seq-design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "L1: computational design of miRNA, shRNA, siRNA, CRISPR guides, pegRNA and local off-target audit"
+
+[lints]
+workspace = true
+
+[dependencies]
+seq-core.workspace = true
+serde.workspace = true

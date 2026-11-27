@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! `seqcraft-cli` — Headless Sequence, Evolution (MSA/ConSurf/ASR), Comparative Homology Modeling,
-//! Molecular Cloning/Codon Optimization, Craft Link v1 Handoff & MCP Server CLI.
+//! Molecular Cloning/Codon Optimization, Oligo/Guide Design, Craft Link v1 Handoff & MCP Server CLI.
 
 mod mcp;
 
@@ -20,13 +20,18 @@ use seq_cloning::{
     santa_lucia_tm_c,
 };
 use seq_core::{analyze_protein_biophysics, parse_fasta_records, render_biophysics_markdown};
+use seq_design::{
+    MirnaMode, Nuclease, OligoModality, audit_offtarget, design_aso, design_guide, design_mirna,
+    design_pegrna, design_shrna, design_sirna, render_guides_markdown, render_offtarget_markdown,
+    render_oligo_markdown, render_pegrna_markdown,
+};
 use seq_homology::{build_homology_model, render_homology_markdown};
 
 #[derive(Parser)]
 #[command(
     name = "seqcraft-cli",
     version,
-    about = "SeqCraft: Pure-Rust Sequence Biophysics, MSA/ConSurf/ASR, Comparative Homology Modeling & Molecular Cloning (CraftBio Suite)"
+    about = "SeqCraft: Pure-Rust Sequence Biophysics, MSA/ConSurf/ASR, Homology Modeling, Cloning, Oligo/Guide Design & Handoff (CraftBio Suite)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -180,6 +185,87 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Design an oligo candidate: sirna | aso | mirna_mimic | mirna_antagomir | shrna.
+    Oligo {
+        #[arg(long, help = "sirna | aso | mirna_mimic | mirna_antagomir | shrna")]
+        modality: String,
+        #[arg(long, help = "Guide/mature/target sequence or path to a FASTA file")]
+        sequence: String,
+        #[arg(long, help = "Hairpin loop (5..9 nt), required for shrna")]
+        loop_seq: Option<String>,
+        #[arg(long, help = "Optional user-supplied target label")]
+        target: Option<String>,
+        #[arg(long, default_value = "oligo")]
+        name: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scan both strands for CRISPR guide candidates (PAM only; no efficacy claim).
+    Guides {
+        #[arg(long, help = "Raw DNA template or path to a FASTA file")]
+        template: String,
+        #[arg(long, default_value = "spcas9", help = "spcas9 | cas12a")]
+        nuclease: String,
+        #[arg(long, default_value_t = 10, help = "Maximum number of candidates")]
+        max: usize,
+        #[arg(long, default_value = "guide")]
+        name: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build an in-silico pegRNA descriptor: spacer + PBS + RT-template.
+    #[command(name = "pegrna")]
+    PegRna {
+        #[arg(long, help = "Guide spacer (18..24 nt)")]
+        spacer: String,
+        #[arg(long, help = "Primer binding site (8..20 nt)")]
+        pbs: String,
+        #[arg(long, help = "RT template (8..40 nt)")]
+        rt_template: String,
+        #[arg(long, default_value = "spcas9", help = "spcas9 | cas12a")]
+        nuclease: String,
+        #[arg(long, default_value = "pegrna")]
+        name: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Local off-target audit over a user-supplied FASTA; no external database is queried.
+    Offtarget {
+        #[arg(long, help = "Query sequence or path to a FASTA file")]
+        query: String,
+        #[arg(long, help = "Multi-FASTA file to scan locally")]
+        fasta: PathBuf,
+        #[arg(long, default_value_t = 2, help = "Seed start, 0-based inclusive")]
+        seed_start: usize,
+        #[arg(long, default_value_t = 8, help = "Seed end, 0-based exclusive")]
+        seed_end: usize,
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Maximum mismatches over the whole query"
+        )]
+        max_mismatches: usize,
+        #[arg(long, default_value = "none", help = "none | spcas9 | cas12a")]
+        pam_filter: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the hardened SeqCraft MCP server over stdio (`storytold/craft-mcp-server`).
     Mcp {
         #[arg(long, default_value = ".")]
@@ -201,6 +287,20 @@ fn load_seq_or_fasta(input: &str) -> Result<(String, String), String> {
 fn load_primer_pair(path: &PathBuf) -> Result<PcrPrimerPair, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     serde_json::from_str(&raw).map_err(|e| e.to_string())
+}
+
+fn load_dna_or_fasta(input: &str) -> Result<(String, String), String> {
+    let path = PathBuf::from(input);
+    if path.is_file() {
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let records = parse_fasta_records(&raw, false).map_err(|e| e.to_string())?;
+        let first = records
+            .first()
+            .ok_or_else(|| format!("no FASTA record in {}", path.display()))?;
+        Ok((first.id.clone(), first.sequence.clone()))
+    } else {
+        Ok(("query".to_string(), input.to_string()))
+    }
 }
 
 fn run() -> Result<(), String> {
@@ -489,6 +589,147 @@ fn run() -> Result<(), String> {
                     handoff.release_check,
                     handoff.expected_product
                 );
+            }
+        }
+        Commands::Oligo {
+            modality,
+            sequence,
+            loop_seq,
+            target,
+            name,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let modality = OligoModality::parse(&modality).map_err(|e| e.to_string())?;
+            let (_, seq) = load_dna_or_fasta(&sequence)?;
+            let candidate = match modality {
+                OligoModality::Sirna => design_sirna(&name, &seq, target.as_deref()),
+                OligoModality::Aso => design_aso(&name, &seq, target.as_deref()),
+                OligoModality::MirnaMimic => {
+                    design_mirna(&name, &seq, MirnaMode::Mimic, target.as_deref())
+                }
+                OligoModality::MirnaAntagomir => {
+                    design_mirna(&name, &seq, MirnaMode::Antagomir, target.as_deref())
+                }
+                OligoModality::Shrna => {
+                    let loop_seq = loop_seq
+                        .ok_or_else(|| "shrna requires --loop-seq (5..9 nt)".to_string())?;
+                    design_shrna(&name, &seq, &loop_seq)
+                }
+            }
+            .map_err(|e| e.to_string())?;
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&candidate).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_oligo_markdown(&candidate);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&candidate).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::Guides {
+            template,
+            nuclease,
+            max,
+            name,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let nuclease = Nuclease::parse(&nuclease).map_err(|e| e.to_string())?;
+            let (_, dna) = load_dna_or_fasta(&template)?;
+            let guides = design_guide(&name, &dna, nuclease, max).map_err(|e| e.to_string())?;
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&guides).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_guides_markdown(&guides);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&guides).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::PegRna {
+            spacer,
+            pbs,
+            rt_template,
+            nuclease,
+            name,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let nuclease = Nuclease::parse(&nuclease).map_err(|e| e.to_string())?;
+            let peg = design_pegrna(&name, &spacer, &pbs, &rt_template, nuclease)
+                .map_err(|e| e.to_string())?;
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&peg).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_pegrna_markdown(&peg);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&peg).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
+            }
+        }
+        Commands::Offtarget {
+            query,
+            fasta,
+            seed_start,
+            seed_end,
+            max_mismatches,
+            pam_filter,
+            out_json,
+            out_md,
+            json,
+        } => {
+            let (_, dna) = load_dna_or_fasta(&query)?;
+            let fasta_text = std::fs::read_to_string(&fasta).map_err(|e| e.to_string())?;
+            let pam = match pam_filter.trim().to_ascii_lowercase().as_str() {
+                "none" => None,
+                other => Some(Nuclease::parse(other).map_err(|e| e.to_string())?),
+            };
+            let audit =
+                audit_offtarget(&dna, &fasta_text, seed_start, seed_end, max_mismatches, pam)
+                    .map_err(|e| e.to_string())?;
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&audit).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            let md = render_offtarget_markdown(&audit);
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, &md).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&audit).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{md}");
             }
         }
         Commands::Mcp { workspace } => {

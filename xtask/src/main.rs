@@ -40,6 +40,12 @@ const WORKSPACE_LAYERS: &[LayerSpec] = &[
         role: "modelado comparativo 3D",
     },
     LayerSpec {
+        name: "seq-design",
+        rel_dir: "crates/seq-design",
+        layer: 1,
+        role: "oligos, guías y auditoría local",
+    },
+    LayerSpec {
         name: "seq-cloning",
         rel_dir: "crates/seq-cloning",
         layer: 2,

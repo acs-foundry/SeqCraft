@@ -2356,6 +2356,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "seq-design"
+version = "1.0.0"
+dependencies = [
+ "seq-core",
+ "serde",
+]
+
+[[package]]
 name = "seq-homology"
 version = "1.0.0"
 dependencies = [
@@ -2392,6 +2400,7 @@ dependencies = [
  "seq-align",
  "seq-cloning",
  "seq-core",
+ "seq-design",
  "seq-homology",
  "serde_json",
 ]

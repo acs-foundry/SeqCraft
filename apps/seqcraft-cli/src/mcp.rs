@@ -15,6 +15,11 @@ use seq_cloning::{
     render_plasmid_map_svg, render_vendor_order_markdown,
 };
 use seq_core::{analyze_protein_biophysics, parse_fasta_records, render_biophysics_markdown};
+use seq_design::{
+    MirnaMode, Nuclease, OligoModality, audit_offtarget, design_aso, design_guide, design_mirna,
+    design_pegrna, design_shrna, design_sirna, render_guides_markdown, render_offtarget_markdown,
+    render_oligo_markdown, render_pegrna_markdown,
+};
 use seq_homology::{build_homology_model, render_homology_markdown};
 use serde_json::{Value, json};
 
@@ -35,11 +40,21 @@ impl SeqTools {
             .map_err(|e| format!("sandbox read rejected: {e}"))?;
         serde_json::from_str(&raw).map_err(|e| format!("invalid primer-pair JSON: {e}"))
     }
+
+    fn write_text(&self, rel: Option<&str>, text: &str) -> Result<(), String> {
+        let Some(rel) = rel else {
+            return Ok(());
+        };
+        self.sandbox
+            .write_bytes(Path::new(rel), text.as_bytes())
+            .map(|_| ())
+            .map_err(|e| format!("sandbox write rejected: {e}"))
+    }
 }
 
 impl Tools for SeqTools {
     fn instructions(&self) -> String {
-        "SeqCraft MCP Server (CraftBio Suite): analyze protein biophysics & soluble expression, run BLOSUM62 MSA + ConSurf 1-9 conservation + consensus mutations + Ancestral Sequence Reconstruction (ASR), build comparative 3D homology models, design host-optimized cloning constructs with SantaLucia primers & plasmid SVG maps, design computational PCR primer pairs, prepare vendor order descriptors (no purchase executed), and emit read-only GeneCraft handoff IR."
+        "SeqCraft MCP Server (CraftBio Suite): analyze protein biophysics & soluble expression, run BLOSUM62 MSA + ConSurf 1-9 conservation + consensus mutations + ASR, build comparative 3D homology models, design host-optimized cloning constructs with plasmid SVG maps, design computational PCR primer pairs, design siRNA/ASO/miRNA/shRNA candidates, CRISPR guide and pegRNA descriptors, run a local FASTA off-target audit (no external database), prepare vendor order descriptors (no purchase executed), and emit read-only GeneCraft handoff IR."
             .to_string()
     }
 
@@ -146,6 +161,78 @@ impl Tools for SeqTools {
                         "out_json": string("Optional relative sandbox path for the handoff JSON")
                     }),
                     &["primers_path", "insert_sequence"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "design_oligo",
+                "Design siRNA / ASO / miRNA / shRNA Candidate",
+                "Build an in-silico oligo descriptor with local GC/homopolymer/self-complementarity scores. No activity, uptake or synthesis claim.",
+                object(
+                    json!({
+                        "modality": string("sirna | aso | mirna_mimic | mirna_antagomir | shrna"),
+                        "sequence": string("Guide, mature miRNA or ASO sequence (DNA/RNA notation)"),
+                        "loop_seq": string("Hairpin loop (5..9 nt), required for shrna"),
+                        "target": string("Optional user-supplied target label"),
+                        "name": string("Candidate name"),
+                        "out_json": string("Optional relative sandbox path for seqcraft.oligo.v1 JSON"),
+                        "out_md": string("Optional relative sandbox path for Markdown report")
+                    }),
+                    &["modality", "sequence"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "design_guides",
+                "Design CRISPR Guide Candidates",
+                "Scan both strands of the supplied DNA for SpCas9 NGG or Cas12a TTTV PAMs and rank by local composition heuristics. No cleavage efficiency or genome-wide off-target claim.",
+                object(
+                    json!({
+                        "template": string("Raw DNA template or FASTA text"),
+                        "nuclease": string("spcas9 | cas12a (default spcas9)"),
+                        "max": { "type": "integer", "description": "Maximum number of candidates (default 10)" },
+                        "name": string("Candidate name prefix"),
+                        "out_json": string("Optional relative sandbox path for seqcraft.guide.v1 JSON"),
+                        "out_md": string("Optional relative sandbox path for Markdown report")
+                    }),
+                    &["template"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "design_pegrna",
+                "Design pegRNA Descriptor",
+                "Assemble a spacer + PBS + RT-template structural descriptor. No editing outcome or efficiency is asserted.",
+                object(
+                    json!({
+                        "spacer": string("Guide spacer (18..24 nt)"),
+                        "pbs": string("Primer binding site (8..20 nt)"),
+                        "rt_template": string("RT template (8..40 nt)"),
+                        "nuclease": string("spcas9 | cas12a (default spcas9)"),
+                        "name": string("Candidate name"),
+                        "out_json": string("Optional relative sandbox path for seqcraft.pegrna.v1 JSON"),
+                        "out_md": string("Optional relative sandbox path for Markdown report")
+                    }),
+                    &["spacer", "pbs", "rt_template"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "audit_offtarget",
+                "Local Off-target Audit",
+                "Scan a user-supplied multi-FASTA for seed matches with an optional adjacent PAM filter. It never queries an external database; zero hits does not prove absence of off-targets.",
+                object(
+                    json!({
+                        "query": string("Guide/oligo query sequence"),
+                        "fasta": string("Multi-FASTA text supplied by the user"),
+                        "seed_start": { "type": "integer", "description": "Seed start, 0-based inclusive (default 2)" },
+                        "seed_end": { "type": "integer", "description": "Seed end, 0-based exclusive (default 8)" },
+                        "max_mismatches": { "type": "integer", "description": "Max mismatches over full query (default 0)" },
+                        "pam_filter": string("none | spcas9 | cas12a (default none)"),
+                        "out_json": string("Optional relative sandbox path for seqcraft.offtarget-audit.v1 JSON"),
+                        "out_md": string("Optional relative sandbox path for Markdown report")
+                    }),
+                    &["query", "fasta"],
                 ),
                 Effect::Files,
             ),
@@ -344,6 +431,172 @@ impl Tools for SeqTools {
                 };
                 text_result(text, false)
             }
+            "design_oligo" => {
+                let Some(modality_raw) = args.get("modality").and_then(Value::as_str) else {
+                    return text_result("missing 'modality'".to_string(), true);
+                };
+                let modality = match OligoModality::parse(modality_raw) {
+                    Ok(m) => m,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let Some(seq) = args.get("sequence").and_then(Value::as_str) else {
+                    return text_result("missing 'sequence'".to_string(), true);
+                };
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("oligo");
+                let target = args.get("target").and_then(Value::as_str);
+                let candidate = match modality {
+                    OligoModality::Sirna => design_sirna(name, seq, target),
+                    OligoModality::Aso => design_aso(name, seq, target),
+                    OligoModality::MirnaMimic => design_mirna(name, seq, MirnaMode::Mimic, target),
+                    OligoModality::MirnaAntagomir => {
+                        design_mirna(name, seq, MirnaMode::Antagomir, target)
+                    }
+                    OligoModality::Shrna => {
+                        let Some(loop_seq) = args.get("loop_seq").and_then(Value::as_str) else {
+                            return text_result("missing 'loop_seq' for shrna".to_string(), true);
+                        };
+                        design_shrna(name, seq, loop_seq)
+                    }
+                };
+                let candidate = match candidate {
+                    Ok(c) => c,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let json = match serde_json::to_string_pretty(&candidate) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Err(e) = self.write_text(args.get("out_json").and_then(Value::as_str), &json)
+                {
+                    return text_result(e, true);
+                }
+                let md = render_oligo_markdown(&candidate);
+                if let Err(e) = self.write_text(args.get("out_md").and_then(Value::as_str), &md) {
+                    return text_result(e, true);
+                }
+                text_result(md, false)
+            }
+            "design_guides" => {
+                let Some(template) = args.get("template").and_then(Value::as_str) else {
+                    return text_result("missing 'template'".to_string(), true);
+                };
+                let nuclease = match Nuclease::parse(
+                    args.get("nuclease")
+                        .and_then(Value::as_str)
+                        .unwrap_or("spcas9"),
+                ) {
+                    Ok(n) => n,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let max = args.get("max").and_then(Value::as_u64).unwrap_or(10) as usize;
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("guide");
+                let guides = match design_guide(name, template, nuclease, max) {
+                    Ok(g) => g,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let json = match serde_json::to_string_pretty(&guides) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Err(e) = self.write_text(args.get("out_json").and_then(Value::as_str), &json)
+                {
+                    return text_result(e, true);
+                }
+                let md = render_guides_markdown(&guides);
+                if let Err(e) = self.write_text(args.get("out_md").and_then(Value::as_str), &md) {
+                    return text_result(e, true);
+                }
+                text_result(md, false)
+            }
+            "design_pegrna" => {
+                let Some(spacer) = args.get("spacer").and_then(Value::as_str) else {
+                    return text_result("missing 'spacer'".to_string(), true);
+                };
+                let Some(pbs) = args.get("pbs").and_then(Value::as_str) else {
+                    return text_result("missing 'pbs'".to_string(), true);
+                };
+                let Some(rt_template) = args.get("rt_template").and_then(Value::as_str) else {
+                    return text_result("missing 'rt_template'".to_string(), true);
+                };
+                let nuclease = match Nuclease::parse(
+                    args.get("nuclease")
+                        .and_then(Value::as_str)
+                        .unwrap_or("spcas9"),
+                ) {
+                    Ok(n) => n,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("pegrna");
+                let peg = match design_pegrna(name, spacer, pbs, rt_template, nuclease) {
+                    Ok(p) => p,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let json = match serde_json::to_string_pretty(&peg) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Err(e) = self.write_text(args.get("out_json").and_then(Value::as_str), &json)
+                {
+                    return text_result(e, true);
+                }
+                let md = render_pegrna_markdown(&peg);
+                if let Err(e) = self.write_text(args.get("out_md").and_then(Value::as_str), &md) {
+                    return text_result(e, true);
+                }
+                text_result(md, false)
+            }
+            "audit_offtarget" => {
+                let Some(query) = args.get("query").and_then(Value::as_str) else {
+                    return text_result("missing 'query'".to_string(), true);
+                };
+                let Some(fasta) = args.get("fasta").and_then(Value::as_str) else {
+                    return text_result("missing 'fasta'".to_string(), true);
+                };
+                let seed_start =
+                    args.get("seed_start").and_then(Value::as_u64).unwrap_or(2) as usize;
+                let seed_end = args.get("seed_end").and_then(Value::as_u64).unwrap_or(8) as usize;
+                let max_mismatches = args
+                    .get("max_mismatches")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let pam_raw = args
+                    .get("pam_filter")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none")
+                    .trim()
+                    .to_ascii_lowercase();
+                let pam = match pam_raw.as_str() {
+                    "none" => None,
+                    other => match Nuclease::parse(other) {
+                        Ok(n) => Some(n),
+                        Err(e) => return text_result(e.to_string(), true),
+                    },
+                };
+                let audit = match audit_offtarget(
+                    query,
+                    fasta,
+                    seed_start,
+                    seed_end,
+                    max_mismatches,
+                    pam,
+                ) {
+                    Ok(a) => a,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                let json = match serde_json::to_string_pretty(&audit) {
+                    Ok(s) => s,
+                    Err(e) => return text_result(e.to_string(), true),
+                };
+                if let Err(e) = self.write_text(args.get("out_json").and_then(Value::as_str), &json)
+                {
+                    return text_result(e, true);
+                }
+                let md = render_offtarget_markdown(&audit);
+                if let Err(e) = self.write_text(args.get("out_md").and_then(Value::as_str), &md) {
+                    return text_result(e, true);
+                }
+                text_result(md, false)
+            }
             other => text_result(format!("unknown SeqCraft MCP tool '{other}'"), true),
         }
     }
@@ -373,7 +626,7 @@ mod tests {
     use craftbio_sandbox::DEFAULT_MAX_FILE_BYTES;
 
     #[test]
-    fn mcp_lists_7_tools_and_blocks_traversal() -> Result<(), Box<dyn std::error::Error>> {
+    fn mcp_lists_11_tools_and_blocks_traversal() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("seqcraft_mcp_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root)?;
@@ -383,7 +636,7 @@ mod tests {
             DEFAULT_MAX_FILE_BYTES,
         )?;
         let mut t = SeqTools::new(sb);
-        assert_eq!(t.list().len(), 7);
+        assert_eq!(t.list().len(), 11);
         let ok = t.call(
             "analyze_sequence",
             &json!({"id": "MiS1", "sequence": "DTHFRTFRSHSDYRRI"}),
@@ -424,6 +677,63 @@ mod tests {
                 .contains("seqcraft.genecraft-handoff.v1")
         );
         assert!(!handoff.to_string().contains("\"isError\":true"));
+
+        let oligo = t.call(
+            "design_oligo",
+            &json!({
+                "modality": "mirna_mimic",
+                "sequence": "UAGCAGCACGUAAAUAUUGG",
+                "name": "mcp_mir21",
+                "out_json": "mirna.json"
+            }),
+        );
+        assert!(oligo.to_string().contains("mirna_mimic"));
+        assert!(!oligo.to_string().contains("\"isError\":true"));
+        let shrna = t.call(
+            "design_oligo",
+            &json!({
+                "modality": "shrna",
+                "sequence": "UAGCAGCACGUAAAUAUUGG",
+                "loop_seq": "TTCGAAT",
+                "name": "mcp_sh"
+            }),
+        );
+        assert!(shrna.to_string().contains("Hairpin loop"));
+        assert!(!shrna.to_string().contains("\"isError\":true"));
+        let guides = t.call(
+            "design_guides",
+            &json!({
+                "template": "ACGTACGTACGTACGTACGTACGGTTAACCGGTACCGTACGTACGTACGTACGTAAA",
+                "nuclease": "spcas9",
+                "max": 4,
+                "out_json": "guides.json"
+            }),
+        );
+        assert!(guides.to_string().contains("CRISPR Guide Candidates"));
+        assert!(!guides.to_string().contains("\"isError\":true"));
+        let peg = t.call(
+            "design_pegrna",
+            &json!({
+                "spacer": "ACGTACGTACGTACGTACGT",
+                "pbs": "ACGTACGTAC",
+                "rt_template": "ACGTACGTACGTACGT",
+                "out_json": "peg.json"
+            }),
+        );
+        assert!(peg.to_string().contains("pegRNA Candidate"));
+        assert!(!peg.to_string().contains("\"isError\":true"));
+        let audit = t.call(
+            "audit_offtarget",
+            &json!({
+                "query": "ACGTACGTACGTACGTACGT",
+                "fasta": ">local\nACGTACGTACGTACGTACGT\n",
+                "seed_start": 0,
+                "seed_end": 8,
+                "out_json": "audit.json"
+            }),
+        );
+        assert!(audit.to_string().contains("Local Off-target Audit"));
+        assert!(!audit.to_string().contains("\"isError\":true"));
 
         let bad = t.call(
             "homology_model",

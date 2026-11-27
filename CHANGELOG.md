@@ -15,6 +15,18 @@ Cambios notables de **SeqCraft**.
 ### Changed
 - El catálogo MCP usa tipos `integer`/`number` para los parámetros numéricos de primers.
 
+### Added (F2)
+- `crates/seq-design` (L1): `seqcraft.oligo.v1`, `seqcraft.guide.v1`, `seqcraft.pegrna.v1` y `seqcraft.offtarget-audit.v1`.
+- `design_sirna`, `design_aso`, `design_mirna`, `design_shrna`, `design_guide`, `design_pegrna` y `audit_offtarget` con scores puramente locales y `release_check: "pending"`.
+- Guías en ambas hebras para SpCas9 (`NGG`) y Cas12a (`TTTV`), ordenadas por heurística de composición; sin afirmación de eficiencia de corte.
+- Auditoría de off-target sobre FASTA del usuario con seed exacto, tolerancia de mismatches y filtro PAM opcional; sin bases de datos externas.
+- CLI `oligo`, `guides`, `pegrna` y `offtarget`; MCP `design_oligo`, `design_guides`, `design_pegrna` y `audit_offtarget` (catálogo 7 → 11 tools).
+- `cargo xtask layers` incorpora `seq-design` como L1: 8 crates, 0 violaciones.
+
+### Changed (F2)
+- La heurística de complementariedad interna compara la secuencia consigo misma para detectar repeticiones invertidas; no calcula energía de plegamiento.
+- Los informes Markdown declaran explícitamente que 0 hits no prueba ausencia de off-targets y que no se afirma actividad ni éxito de síntesis.
+
 ## [1.0.0] — 2026-11-25
 
 ### Added
