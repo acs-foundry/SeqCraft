@@ -10,10 +10,18 @@ mod design;
 mod miniapps;
 mod tutorials;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use craftbio_scene::{CraftBioLinkServer, discover_craft_instances, send_dsl_via_craft_link};
 use craftbio_struct::parse_structure_auto;
+use craftbio_ui::craft_dialogs::{Answer, Dialogs};
+use craftbio_ui::craft_settings::{Location, Settings, SettingsStore};
+use craftbio_ui::{
+    AppAccent, CommonUiPrefs, CraftBioTheme, ThemeMode, WindowConfig, build_viewport,
+    dialogs_for_egui, open_sequence_file, open_settings, open_structure_file, save_file,
+    status_bar, theme_toggle_button, titlebar_pref,
+};
 use design::DesignStudio;
 use eframe::egui;
 use miniapps::{ALL_MINI_APPS, MiniAppId, WorkspaceWindows, mini_app_meta, render_mini_app_header};
@@ -27,7 +35,43 @@ use seq_core::{
     render_biophysics_markdown,
 };
 use seq_homology::{HomologyModelReport, build_homology_model, render_homology_markdown};
+use serde::{Deserialize, Serialize};
 use tutorials::{TutorialAction, TutorialState, built_in_tutorials};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct SeqPrefs {
+    ui: CommonUiPrefs,
+    classic_tab_mode: bool,
+    vector_id: String,
+    include_tag: bool,
+    last_dir: String,
+}
+
+impl Default for SeqPrefs {
+    fn default() -> Self {
+        Self {
+            ui: CommonUiPrefs::default(),
+            classic_tab_mode: false,
+            vector_id: "pet28_sumo".to_string(),
+            include_tag: true,
+            last_dir: String::new(),
+        }
+    }
+}
+
+impl Settings for SeqPrefs {
+    const APP_ID: &'static str = "seqcraft";
+    const SCHEMA_VERSION: u32 = 1;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeqDialogAction {
+    OpenFastaBiophysics,
+    OpenFastaMsa,
+    OpenTemplatePdb,
+    SaveModelPdb,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeqTab {
@@ -43,6 +87,12 @@ struct SeqCraftApp {
     workspace: WorkspaceWindows,
     tutorial_state: TutorialState,
     design: DesignStudio,
+    settings: SettingsStore<SeqPrefs>,
+    dialogs: Dialogs<SeqDialogAction>,
+    dark_mode: bool,
+    use_system_titlebar: bool,
+    applied_theme: Option<ThemeMode>,
+    last_dir: String,
     _link_server: Option<CraftBioLinkServer>,
     status_line: String,
 
@@ -71,6 +121,18 @@ struct SeqCraftApp {
 
 impl Default for SeqCraftApp {
     fn default() -> Self {
+        let ctx = egui::Context::default();
+        let (settings, _report) = SettingsStore::<SeqPrefs>::open(Location::Memory);
+        Self::new(&ctx, settings)
+    }
+}
+
+impl SeqCraftApp {
+    fn new(ctx: &egui::Context, settings: SettingsStore<SeqPrefs>) -> Self {
+        let saved = settings.get().clone();
+        let initial_mode = ThemeMode::from_dark(saved.ui.dark_mode);
+        CraftBioTheme::new(initial_mode, AppAccent::SEQ_INDIGO).apply(ctx);
+
         let link = CraftBioLinkServer::start("seqcraft", env!("CARGO_PKG_VERSION"), None).ok();
         let default_seq = "DTHFRTFRSHSDYRRI".to_string();
         let default_msa = "\
@@ -86,14 +148,27 @@ ETHFRTFRSHADYRRL
 ETHFRTFRSHADYRRV"
             .to_string();
 
+        let workspace = WorkspaceWindows {
+            classic_tab_mode: saved.classic_tab_mode,
+            ..Default::default()
+        };
+
         Self {
             tab: SeqTab::Biophysics,
-            workspace: WorkspaceWindows::default(),
+            workspace,
             tutorial_state: TutorialState::default(),
             design: DesignStudio::default(),
+            settings,
+            dialogs: dialogs_for_egui(ctx),
+            dark_mode: saved.ui.dark_mode,
+            use_system_titlebar: saved.ui.use_system_titlebar,
+            applied_theme: Some(initial_mode),
+            last_dir: saved.last_dir,
             _link_server: link,
-            status_line: "SeqCraft v1.0.0 listo — diseña candidatos aquí; construye en GeneCraft; estructura en BiomolCraft."
-                .to_string(),
+            status_line: format!(
+                "SeqCraft v{} listo — diseña candidatos aquí; construye en GeneCraft; estructura en BiomolCraft.",
+                env!("CARGO_PKG_VERSION")
+            ),
             seq_id: "MiS1_SOCS1_KIR".to_string(),
             seq_input: default_seq,
             biophys_report: None,
@@ -104,15 +179,114 @@ ETHFRTFRSHADYRRV"
             out_model_pdb: "/tmp/seqcraft_homology_model.pdb".to_string(),
             homology_report: None,
             construct_name: "MiS1_SUMO".to_string(),
-            vector_id: "pet28_sumo".to_string(),
-            include_tag: true,
+            vector_id: if saved.vector_id.is_empty() {
+                "pet28_sumo".to_string()
+            } else {
+                saved.vector_id
+            },
+            include_tag: saved.include_tag,
             sdm_input: "I16E".to_string(),
             cloning_report: None,
         }
     }
-}
 
-impl SeqCraftApp {
+    fn start_dir(&self) -> Option<&Path> {
+        let trimmed = self.last_dir.trim();
+        (!trimmed.is_empty()).then(|| Path::new(trimmed))
+    }
+
+    fn remember_parent_dir(&mut self, path: &Path) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            self.last_dir = parent.display().to_string();
+        }
+    }
+
+    fn process_dialog_answers(&mut self) {
+        for (action, answer) in self.dialogs.take_answers() {
+            match (action, answer) {
+                (SeqDialogAction::OpenFastaBiophysics, Answer::Paths(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.remember_parent_dir(&path);
+                        match std::fs::read_to_string(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|raw| {
+                                parse_fasta_records(&raw, false).map_err(|e| e.to_string())
+                            }) {
+                            Ok(recs) if !recs.is_empty() => {
+                                self.seq_id.clone_from(&recs[0].id);
+                                self.seq_input.clone_from(&recs[0].sequence);
+                                self.run_biophysics_now();
+                            }
+                            Ok(_) => {
+                                self.status_line =
+                                    format!("Sin secuencias FASTA en {}", path.display());
+                            }
+                            Err(e) => {
+                                self.status_line = format!("Error leyendo FASTA: {e}");
+                            }
+                        }
+                    }
+                }
+                (SeqDialogAction::OpenFastaMsa, Answer::Paths(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.remember_parent_dir(&path);
+                        match std::fs::read_to_string(&path) {
+                            Ok(raw) => {
+                                self.msa_fasta = raw;
+                                self.run_msa_evolution_now();
+                            }
+                            Err(e) => {
+                                self.status_line = format!("Error leyendo multi-FASTA: {e}");
+                            }
+                        }
+                    }
+                }
+                (SeqDialogAction::OpenTemplatePdb, Answer::Paths(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.remember_parent_dir(&path);
+                        self.template_pdb_path = path.display().to_string();
+                        self.status_line =
+                            format!("Plantilla 3D seleccionada -> {}", self.template_pdb_path);
+                    }
+                }
+                (SeqDialogAction::SaveModelPdb, Answer::Paths(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.remember_parent_dir(&path);
+                        self.out_model_pdb = path.display().to_string();
+                        self.status_line = format!("PDB de salida -> {}", self.out_model_pdb);
+                    }
+                }
+                (_, Answer::Cancelled) => {
+                    self.status_line = "Selector de archivo cancelado.".to_string();
+                }
+                (_, Answer::Unavailable(why)) => {
+                    self.status_line = format!("Diálogo nativo no disponible: {why}");
+                }
+                (_, Answer::Message(_)) => {}
+            }
+        }
+    }
+
+    fn sync_theme_and_prefs(&mut self, ctx: &egui::Context) {
+        let mode = ThemeMode::from_dark(self.dark_mode);
+        if self.applied_theme != Some(mode) {
+            CraftBioTheme::new(mode, AppAccent::SEQ_INDIGO).apply(ctx);
+            self.applied_theme = Some(mode);
+        }
+        self.settings.update(|prefs| {
+            prefs.ui.dark_mode = self.dark_mode;
+            prefs.ui.use_system_titlebar = self.use_system_titlebar;
+            prefs.classic_tab_mode = self.workspace.classic_tab_mode;
+            prefs.vector_id.clone_from(&self.vector_id);
+            prefs.include_tag = self.include_tag;
+            prefs.last_dir.clone_from(&self.last_dir);
+        });
+        let now = Instant::now();
+        let tick = self.settings.tick(now);
+        if let Some(due) = tick.next_deadline {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
+    }
     fn run_biophysics_now(&mut self) {
         match analyze_protein_biophysics(&self.seq_id, &self.seq_input) {
             Ok(r) => {
@@ -323,11 +497,17 @@ impl SeqCraftApp {
 
     fn ui_biophysics_section(&mut self, ui: &mut egui::Ui) {
         ui.heading("Biofísica Proteica, Solubilidad y Riesgos PTM");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("ID:");
             ui.add(egui::TextEdit::singleline(&mut self.seq_id).desired_width(180.0));
             if ui.button("▶ Analizar Secuencia").clicked() {
                 self.run_biophysics_now();
+            }
+            if ui.button("Abrir FASTA...").clicked() {
+                self.dialogs.ask(
+                    open_sequence_file(self.start_dir()),
+                    SeqDialogAction::OpenFastaBiophysics,
+                );
             }
         });
         ui.add(
@@ -344,9 +524,17 @@ impl SeqCraftApp {
 
     fn ui_msa_evolution_section(&mut self, ui: &mut egui::Ui) {
         ui.heading("MSA Progresivo BLOSUM62 · ConSurf 1–9 · Consenso · ASR");
-        if ui.button("▶ Ejecutar MSA + ConSurf + ASR").clicked() {
-            self.run_msa_evolution_now();
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("▶ Ejecutar MSA + ConSurf + ASR").clicked() {
+                self.run_msa_evolution_now();
+            }
+            if ui.button("Cargar multi-FASTA...").clicked() {
+                self.dialogs.ask(
+                    open_sequence_file(self.start_dir()),
+                    SeqDialogAction::OpenFastaMsa,
+                );
+            }
+        });
         ui.add(
             egui::TextEdit::multiline(&mut self.msa_fasta)
                 .desired_rows(7)
@@ -377,13 +565,31 @@ impl SeqCraftApp {
         ui.heading("Modelado Comparativo 3D (Plantilla → Alineamiento → PDB 3D → QMEAN)");
         ui.horizontal_wrapped(|ui| {
             ui.label("Plantilla PDB/mmCIF:");
-            ui.add(egui::TextEdit::singleline(&mut self.template_pdb_path).desired_width(260.0));
+            ui.add(egui::TextEdit::singleline(&mut self.template_pdb_path).desired_width(240.0));
+            if ui.button("Elegir...").clicked() {
+                self.dialogs.ask(
+                    open_structure_file(self.start_dir()),
+                    SeqDialogAction::OpenTemplatePdb,
+                );
+            }
             ui.label("Cadena:");
             ui.add(egui::TextEdit::singleline(&mut self.template_chain).desired_width(36.0));
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("PDB de salida:");
-            ui.add(egui::TextEdit::singleline(&mut self.out_model_pdb).desired_width(260.0));
+            ui.add(egui::TextEdit::singleline(&mut self.out_model_pdb).desired_width(240.0));
+            if ui.button("Guardar en...").clicked() {
+                self.dialogs.ask(
+                    save_file(
+                        "Guardar modelo 3D PDB",
+                        "seqcraft_homology_model.pdb",
+                        "PDB files",
+                        &["pdb"],
+                        self.start_dir(),
+                    ),
+                    SeqDialogAction::SaveModelPdb,
+                );
+            }
             if ui.button("▶ Construir Modelo 3D").clicked() {
                 let ch = self.template_chain.trim().chars().next().unwrap_or('A');
                 match std::fs::read_to_string(self.template_pdb_path.trim())
@@ -544,7 +750,7 @@ impl SeqCraftApp {
 
     fn render_floating_mini_apps(&mut self, ctx: &egui::Context) {
         let open_list: Vec<MiniAppId> = self.workspace.open_apps.iter().copied().collect();
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
 
         for id in open_list {
             let meta = mini_app_meta(id);
@@ -562,7 +768,7 @@ impl SeqCraftApp {
             );
 
             let mut win = egui::Window::new(meta.window_title)
-                .id(egui::Id::new(("seqcraft_miniapp", id)))
+                .id(egui::Id::unique(("seqcraft_miniapp", id)))
                 .open(&mut is_open)
                 .movable(true)
                 .resizable(true)
@@ -605,10 +811,19 @@ impl SeqCraftApp {
 }
 
 impl eframe::App for SeqCraftApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("seq_top").show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.process_dialog_answers();
+        self.sync_theme_and_prefs(&ctx);
+
+        egui::Panel::top("seq_top").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.heading("SeqCraft v1.0.0");
+                ui.label(
+                    egui::RichText::new(format!("SeqCraft v{}", env!("CARGO_PKG_VERSION")))
+                        .heading()
+                        .strong()
+                        .color(AppAccent::SEQ_INDIGO.color32()),
+                );
                 ui.separator();
                 ui.strong("Mini-Apps:");
                 for meta in ALL_MINI_APPS {
@@ -635,6 +850,20 @@ impl eframe::App for SeqCraftApp {
                     self.workspace.open_apps.clear();
                     self.workspace.expanded_apps.clear();
                 }
+                ui.separator();
+                let mut mode = ThemeMode::from_dark(self.dark_mode);
+                if theme_toggle_button(ui, &mut mode) {
+                    self.dark_mode = mode.is_dark();
+                }
+                if ui
+                    .checkbox(&mut self.use_system_titlebar, "Barra sistema")
+                    .on_hover_text("Usa la barra de título nativa del gestor (requiere reinicio)")
+                    .changed()
+                {
+                    self.status_line =
+                        "Preferencia de marco de ventana guardada (reinicia para aplicar)."
+                            .to_string();
+                }
             });
             if self.workspace.classic_tab_mode {
                 ui.separator();
@@ -656,18 +885,20 @@ impl eframe::App for SeqCraftApp {
             }
         });
 
-        egui::TopBottomPanel::bottom("seq_bot").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+        status_bar(
+            ui,
+            "seq_bot",
+            |ui| {
                 ui.small(&self.status_line);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("📚 Tutoriales").clicked() {
-                        self.workspace.open(MiniAppId::Tutorials);
-                    }
-                });
-            });
-        });
+            },
+            |ui| {
+                if ui.small_button("📚 Tutoriales").clicked() {
+                    self.workspace.open(MiniAppId::Tutorials);
+                }
+            },
+        );
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if self.workspace.classic_tab_mode {
                     match self.tab {
@@ -683,23 +914,34 @@ impl eframe::App for SeqCraftApp {
             });
         });
 
-        self.render_floating_mini_apps(ctx);
+        self.render_floating_mini_apps(&ctx);
+        self.dialogs.show_pending(Some(frame));
+    }
+
+    fn on_exit(&mut self) {
+        let _ = self.settings.flush();
     }
 }
 
 fn main() -> eframe::Result<()> {
+    let (settings, _load_report) = open_settings::<SeqPrefs>();
+    let use_system_titlebar = settings.get().ui.use_system_titlebar;
+    let title = format!(
+        "SeqCraft v{} — CraftBio Sequence, Evolution, Homology & Cloning Studio",
+        env!("CARGO_PKG_VERSION")
+    );
+    let win_cfg = WindowConfig::new(&title, "SeqCraft", "SEQCRAFT")
+        .with_size([1240.0, 820.0], [920.0, 620.0])
+        .with_titlebar_pref(titlebar_pref(use_system_titlebar));
+    let (viewport, _decision) = build_viewport(&win_cfg);
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 820.0])
-            .with_title(
-                "SeqCraft v1.0.0 — CraftBio Sequence, Evolution, Homology & Cloning Studio",
-            ),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "SeqCraft",
         opts,
-        Box::new(|_cc| Ok(Box::<SeqCraftApp>::default())),
+        Box::new(move |cc| Ok(Box::new(SeqCraftApp::new(&cc.egui_ctx, settings)))),
     )
 }
 
@@ -720,5 +962,20 @@ mod tests {
         assert!(app.evo_report.is_some());
         app.run_tutorial_action(3, 0, TutorialAction::RunCodonCloningDemo);
         assert!(app.cloning_report.is_some());
+    }
+
+    #[test]
+    fn seq_prefs_store_updates_in_memory() {
+        let (mut store, _report) = SettingsStore::<SeqPrefs>::open(Location::Memory);
+        assert!(!store.get().ui.dark_mode);
+        assert_eq!(store.get().vector_id, "pet28_sumo");
+        assert!(store.update(|p| {
+            p.ui.dark_mode = true;
+            p.classic_tab_mode = true;
+            p.vector_id = "pcDNA3_1".to_string();
+        }));
+        assert!(store.get().ui.dark_mode);
+        assert!(store.get().classic_tab_mode);
+        assert_eq!(store.get().vector_id, "pcDNA3_1");
     }
 }
