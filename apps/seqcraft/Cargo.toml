@@ -11,6 +11,7 @@ description = "SeqCraft: Pure-Rust Sequence Engineering, MSA/ConSurf/ASR, Compar
 workspace = true
 
 [dependencies]
+craftbio-kb.workspace = true
 craftbio-report.workspace = true
 craftbio-scene.workspace = true
 craftbio-struct.workspace = true

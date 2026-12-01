@@ -13,13 +13,15 @@ mod tutorials;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use craftbio_kb::kb_sequence_target_brief;
 use craftbio_scene::{CraftBioLinkServer, discover_craft_instances, send_dsl_via_craft_link};
 use craftbio_struct::parse_structure_auto;
 use craftbio_ui::craft_dialogs::{Answer, Dialogs};
 use craftbio_ui::craft_settings::{Location, Settings, SettingsStore};
 use craftbio_ui::{
-    AppAccent, CommonUiPrefs, CraftBioTheme, ThemeMode, WindowConfig, build_viewport,
-    dialogs_for_egui, open_sequence_file, open_settings, open_structure_file, save_file,
+    AppAccent, CommonUiPrefs, CraftBioTheme, KbRuntimeCache, ThemeMode, WindowConfig,
+    build_viewport, dialogs_for_egui, launch_suite_tool, open_sequence_file, open_settings,
+    open_structure_file, render_kb_sequence_brief, render_suite_ribbon_with_actions, save_file,
     status_bar, theme_toggle_button, titlebar_pref,
 };
 use design::DesignStudio;
@@ -80,6 +82,7 @@ enum SeqTab {
     Homology,
     Cloning,
     Design,
+    KbTarget,
 }
 
 struct SeqCraftApp {
@@ -89,6 +92,8 @@ struct SeqCraftApp {
     design: DesignStudio,
     settings: SettingsStore<SeqPrefs>,
     dialogs: Dialogs<SeqDialogAction>,
+    kb_cache: KbRuntimeCache,
+    kb_target_query: String,
     dark_mode: bool,
     use_system_titlebar: bool,
     applied_theme: Option<ThemeMode>,
@@ -153,6 +158,13 @@ ETHFRTFRSHADYRRV"
             ..Default::default()
         };
 
+        let kb_cache = KbRuntimeCache::load_local();
+        let kb_target_query = kb_cache
+            .shared_context
+            .as_ref()
+            .and_then(|s| s.active_target.clone())
+            .unwrap_or_else(|| "SOCS1".to_string());
+
         Self {
             tab: SeqTab::Biophysics,
             workspace,
@@ -160,6 +172,8 @@ ETHFRTFRSHADYRRV"
             design: DesignStudio::default(),
             settings,
             dialogs: dialogs_for_egui(ctx),
+            kb_cache,
+            kb_target_query,
             dark_mode: saved.ui.dark_mode,
             use_system_titlebar: saved.ui.use_system_titlebar,
             applied_theme: Some(initial_mode),
@@ -249,6 +263,11 @@ ETHFRTFRSHADYRRV"
                             format!("Plantilla 3D seleccionada -> {}", self.template_pdb_path);
                     }
                 }
+                (SeqDialogAction::SaveModelPdb, Answer::Saved { path, .. }) => {
+                    self.remember_parent_dir(&path);
+                    self.out_model_pdb = path.display().to_string();
+                    self.status_line = format!("PDB de salida -> {}", self.out_model_pdb);
+                }
                 (SeqDialogAction::SaveModelPdb, Answer::Paths(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
                         self.remember_parent_dir(&path);
@@ -262,7 +281,7 @@ ETHFRTFRSHADYRRV"
                 (_, Answer::Unavailable(why)) => {
                     self.status_line = format!("Diálogo nativo no disponible: {why}");
                 }
-                (_, Answer::Message(_)) => {}
+                (_, Answer::Message(_) | Answer::Saved { .. }) => {}
             }
         }
     }
@@ -816,6 +835,20 @@ impl eframe::App for SeqCraftApp {
         self.process_dialog_answers();
         self.sync_theme_and_prefs(&ctx);
 
+        egui::Panel::top("craftbio_suite_ribbon").show(ui, |ui| {
+            let act = render_suite_ribbon_with_actions(ui, "seqcraft", &self.kb_cache.ribbon);
+            if act.refresh_requested {
+                self.kb_cache.reload();
+                self.status_line = "CraftBio Suite registry & KB overlays recargados.".to_string();
+            }
+            if let Some(tool_id) = act.clicked_tool {
+                match launch_suite_tool(&tool_id) {
+                    Ok(msg) => self.status_line = msg,
+                    Err(err) => self.status_line = format!("Suite launcher: {err}"),
+                }
+            }
+        });
+
         egui::Panel::top("seq_top").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
@@ -881,6 +914,7 @@ impl eframe::App for SeqCraftApp {
                     ui.selectable_value(&mut self.tab, SeqTab::Homology, "3. Homology Modeling");
                     ui.selectable_value(&mut self.tab, SeqTab::Cloning, "4. Codon Opt & Cloning");
                     ui.selectable_value(&mut self.tab, SeqTab::Design, "5. Candidatos & Pedido");
+                    ui.selectable_value(&mut self.tab, SeqTab::KbTarget, "6. KB Target Brief");
                 });
             }
         });
@@ -907,9 +941,40 @@ impl eframe::App for SeqCraftApp {
                         SeqTab::Homology => self.ui_homology_section(ui),
                         SeqTab::Cloning => self.ui_cloning_section(ui),
                         SeqTab::Design => self.design.ui(ui, &mut self.status_line),
+                        SeqTab::KbTarget => {
+                            ui.horizontal(|ui| {
+                                ui.label("Target symbol:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.kb_target_query)
+                                        .desired_width(140.0)
+                                        .hint_text("e.g. SOCS1, KL, STAT3"),
+                                );
+                            });
+                            let brief = kb_sequence_target_brief(
+                                &self.kb_cache.kb,
+                                &self.kb_target_query,
+                                self.kb_cache.active_context(),
+                            );
+                            render_kb_sequence_brief(ui, &brief, AppAccent::SEQ_INDIGO.color32());
+                        }
                     }
                 } else {
                     self.ui_overview_dashboard(ui);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("KB Target Ortholog / Isoform Brief:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.kb_target_query)
+                                .desired_width(140.0)
+                                .hint_text("e.g. SOCS1, KL, STAT3"),
+                        );
+                    });
+                    let brief = kb_sequence_target_brief(
+                        &self.kb_cache.kb,
+                        &self.kb_target_query,
+                        self.kb_cache.active_context(),
+                    );
+                    render_kb_sequence_brief(ui, &brief, AppAccent::SEQ_INDIGO.color32());
                 }
             });
         });
