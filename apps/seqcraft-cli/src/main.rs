@@ -287,6 +287,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Query CraftBio KB Layer 1/2 overlays for species/ortholog & isoform guidance prior to siRNA/ASO/CRISPR design.
+    KbTarget {
+        /// Target HGNC/UniProt symbol (e.g. `STAT3`, `JAK2`, `SLC22A6`).
+        #[arg(long)]
+        symbol: String,
+        /// Optional `BiologicalContext v2` JSON file (falls back to active suite session if omitted).
+        #[arg(long)]
+        context_json: Option<PathBuf>,
+        /// Optional `.kbpack.zip` overlay path(s); defaults to `$CRAFT_DATA_DIR/knowledge/overlays/`.
+        #[arg(long)]
+        kb_overlay: Vec<PathBuf>,
+    },
     /// Start the hardened SeqCraft MCP server over stdio (`storytold/craft-mcp-server`).
     Mcp {
         #[arg(long, default_value = ".")]
@@ -798,6 +810,28 @@ fn run() -> Result<(), String> {
             } else {
                 println!("{md}");
             }
+        }
+        Commands::KbTarget {
+            symbol,
+            context_json,
+            kb_overlay,
+        } => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let sb = PathSandbox::new(Some(cwd), None, DEFAULT_MAX_FILE_BYTES)
+                .map_err(|e| e.to_string())?;
+            let ctx = craftbio_kb::load_context_or_session(&sb, context_json.as_deref())
+                .map_err(|e| e.to_string())?;
+            let (kb, warnings) = craftbio_kb::mount_kb_overlays_or_default(&sb, &kb_overlay)
+                .map_err(|e| e.to_string())?;
+            let brief = craftbio_kb::kb_sequence_target_brief(&kb, &symbol, ctx.as_ref());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "kb_target_brief": brief,
+                    "mount_warnings": warnings,
+                }))
+                .map_err(|e| e.to_string())?
+            );
         }
         Commands::Mcp { workspace } => {
             let sb = PathSandbox::new(

@@ -251,7 +251,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1012,9 +1012,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "craftbio-compute"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craftbio-kb"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
+dependencies = [
+ "craftbio-compute",
+ "craftbio-report",
+ "craftbio-sandbox",
+ "craftbio-scene",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craftbio-report"
-version = "2.0.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.0.0#8b62f4b0df03c8cf423cea54b4f56f871d56889c"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
 dependencies = [
  "serde",
  "serde_json",
@@ -1022,8 +1046,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-sandbox"
-version = "2.0.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.0.0#8b62f4b0df03c8cf423cea54b4f56f871d56889c"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -1032,8 +1056,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-scene"
-version = "2.0.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.0.0#8b62f4b0df03c8cf423cea54b4f56f871d56889c"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
 dependencies = [
  "craft-ipc",
  "crc32fast",
@@ -1045,8 +1069,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-struct"
-version = "2.0.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.0.0#8b62f4b0df03c8cf423cea54b4f56f871d56889c"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
 dependencies = [
  "rayon",
  "serde",
@@ -1056,8 +1080,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-ui"
-version = "2.0.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.0.0#8b62f4b0df03c8cf423cea54b4f56f871d56889c"
+version = "2.1.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.1.0#6e8d965b78dec4fb6d2bf372f17a96a308e1bbca"
 dependencies = [
  "craft-dialogs",
  "craft-i18n",
@@ -1065,8 +1089,11 @@ dependencies = [
  "craft-settings",
  "craft-ui",
  "craft-window",
+ "craftbio-kb",
+ "craftbio-sandbox",
  "egui",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1153,7 +1180,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1448,7 +1475,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3081,7 +3108,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3449,7 +3476,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3731,7 +3758,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3788,7 +3815,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3980,6 +4007,7 @@ version = "1.0.0"
 dependencies = [
  "clap",
  "craft-mcp-server",
+ "craftbio-kb",
  "craftbio-report",
  "craftbio-sandbox",
  "craftbio-struct",
@@ -4326,7 +4354,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5229,7 +5257,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

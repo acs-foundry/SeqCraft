@@ -1,7 +1,7 @@
 # SeqCraft — Plan de construcción (esquema CraftBio)
 
 Estado: **F0/F1/F2/F3/F4 entregados localmente**, 2026-11-27.
-Repo: `/home/acs/Datos/Projects/dev/data/SeqCraft` · `v1.0.0` · `MIT OR Apache-2.0` · Rust `edition 2024`.
+Repo: `acs-foundry/SeqCraft` · `v1.0.0` · `MIT OR Apache-2.0` · Rust `edition 2024`.
 
 ## 0. Punto de partida real
 

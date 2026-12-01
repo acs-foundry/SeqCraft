@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 clap.workspace = true
 craft-mcp-server.workspace = true
+craftbio-kb.workspace = true
 craftbio-report.workspace = true
 craftbio-sandbox.workspace = true
 craftbio-struct.workspace = true
