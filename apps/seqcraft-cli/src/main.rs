@@ -300,9 +300,15 @@ enum Commands {
         kb_overlay: Vec<PathBuf>,
     },
     /// Start the hardened SeqCraft MCP server over stdio (`storytold/craft-mcp-server`).
+    /// Sandbox roots: `--read-root`/`--write-root`, then SEQCRAFT_READ_ROOT/SEQCRAFT_WRITE_ROOT,
+    /// then SEQCRAFT_SANDBOX_ROOT, then `--workspace` (default `.`).
     Mcp {
-        #[arg(long, default_value = ".")]
-        workspace: PathBuf,
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        #[arg(long)]
+        read_root: Option<PathBuf>,
+        #[arg(long)]
+        write_root: Option<PathBuf>,
     },
 }
 
@@ -833,10 +839,17 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string())?
             );
         }
-        Commands::Mcp { workspace } => {
+        Commands::Mcp {
+            workspace,
+            read_root,
+            write_root,
+        } => {
+            let (eff_read, eff_write) =
+                craftbio_sandbox::resolve_sandbox_roots("SEQCRAFT", read_root, write_root);
+            let fallback = workspace.unwrap_or_else(|| PathBuf::from("."));
             let sb = PathSandbox::new(
-                Some(workspace.clone()),
-                Some(workspace),
+                Some(eff_read.unwrap_or_else(|| fallback.clone())),
+                Some(eff_write.unwrap_or(fallback)),
                 DEFAULT_MAX_FILE_BYTES,
             )
             .map_err(|e| e.to_string())?;
