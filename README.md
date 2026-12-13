@@ -1,6 +1,6 @@
-# SeqCraft
+# SeqCraft v1.1.0
 
-**Estado:** F0–F4 entregados localmente (`v1.0.0`, trabajo sin publicar).
+**Estado:** F0–F4 publicados (`v1.1.0`, alineado con `craftbio-libs v2.5.0`).
 
 SeqCraft es la aplicación pública de CraftBio que responde a **qué secuencia candidata se diseña y con qué destino**. Cubre biofísica de secuencia, evolución (MSA/ConSurf/ASR), modelado comparativo, optimización de codones, primers de PCR, **oligos y guías (siRNA, ASO, miRNA, shRNA, CRISPR, pegRNA)**, auditoría local de off-target, adaptadores públicos bajo demanda, descriptor de pedido a proveedor y handoff a GeneCraft.
 
@@ -127,9 +127,11 @@ seqcraft              # GUI
 seqcraft-cli --help   # CLI
 ```
 
-## Procedencia y licencia
+## Procedencia, licencia y marcas
 
-`MIT OR Apache-2.0`. Ver `ATTRIBUTION.md`, `CHANGELOG.md`, `LICENSE-MIT` y `LICENSE-APACHE`. Estado de proyecto fuera del repo: `~/Datos/Projects/dev/💻 DevForge/020 PROYECTOS/SeqCraft/CURRENT_STATE.md`.
+`MIT OR Apache-2.0`. Ver `ATTRIBUTION.md`, `CHANGELOG.md`, `LICENSE-MIT` y `LICENSE-APACHE`.
+
+*Todos los nombres de productos, bases de datos o software de terceros (incluidos NCBI, UniProt, Ensembl, BLOSUM y ConSurf) son propiedad de sus respectivos titulares; SeqCraft es un proyecto independiente sin afiliación ni respaldo.*
 
 ## Alcance científico
 
